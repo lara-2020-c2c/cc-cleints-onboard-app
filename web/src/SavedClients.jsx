@@ -1,0 +1,208 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Pill, jsonOptions } from './ui.jsx';
+
+const PAGE = 100;
+const CREATING = ['queued', 'creating', 'prepared'];
+const BUSY = [...CREATING, 'removing'];
+const STATUSES = { waiting: 'Waiting', busy: 'Being created', created: 'Created', removing: 'Being taken offline', offline: 'Offline', failed: 'Stopped with a problem' };
+const GROUPS = { queued: 'busy', creating: 'busy', prepared: 'busy', remove_failed: 'failed' };
+const statusOf = (item) => GROUPS[item.status] ?? item.status;
+export const plural = (count) => `${count} client${count === 1 ? '' : 's'}`;
+
+/** The saved list and everything that can be done with it, shared by both pages. */
+export function useSavedClients(api, onFinished) {
+  const [info, setInfo] = useState(null);
+  const [busy, setBusy] = useState('');
+  const [message, setMessage] = useState(null);
+
+  const reload = useCallback(async () => {
+    try {
+      setInfo(await api('/api/onboarding'));
+    } catch (error) {
+      setMessage({ bad: true, text: error.message });
+    }
+  }, [api]);
+  useEffect(() => { reload(); }, [reload]);
+
+  const running = info?.saved.some((item) => BUSY.includes(item.status)) ?? false;
+  const creating = info?.saved.some((item) => CREATING.includes(item.status)) ?? false;
+  useEffect(() => {
+    if (!running) return undefined;
+    const timer = setInterval(reload, 4000);
+    // Also runs when the work is finished, so the Websites page shows the new state.
+    return () => { clearInterval(timer); onFinished(); };
+  }, [running, reload, onFinished]);
+
+  async function work(label, task) {
+    setBusy(label);
+    setMessage(null);
+    try {
+      await task();
+    } catch (error) {
+      setMessage({ bad: true, text: error.message });
+    } finally {
+      setBusy('');
+    }
+  }
+
+  function create(items) {
+    const servers = [...new Set(items.map((item) => item.server))];
+    const what = items.length === 1 ? items[0].host : plural(items.length);
+    if (!window.confirm(`Create ${what} on ${servers.join(', ')} now?\n\nThis adds DNS records and SSL certificates. At the end the client app restarts once on ${servers.length === 1 ? 'that server' : 'each of these servers'}. During the restart, all websites on it are not available, for several minutes if it has many clients.${items.length > 250 ? '\n\nThis can take many hours: about 300 SSL certificates are possible per server in 3 hours, then about 100 an hour.' : ''}`)) return;
+    work('Counting SSL certificates and starting…', async () => {
+      const { started, skipped } = await api('/api/onboarding/create', jsonOptions('POST', { ids: items.map((item) => item.id) }));
+      if (skipped.length) {
+        const reasons = [...new Set(skipped.map((item) => item.reason))].join(' ');
+        setMessage({ text: `${plural(started)} started. ${skipped.length} not started and still waiting: ${reasons}` });
+      }
+      await reload();
+    });
+  }
+
+  function stop() {
+    if (!window.confirm('Stop creating? Clients that were already begun are finished, which includes the restart. The others stay on the list as waiting.')) return;
+    work('Stopping…', async () => {
+      await api('/api/onboarding/stop', { method: 'POST' });
+      setMessage({ text: 'Stopping. The clients that were already begun are being finished first.' });
+    });
+  }
+
+  /** Asked and confirmed by the page that calls it. */
+  async function takeOffline(items) {
+    const { started, skipped } = await api('/api/onboarding/offline', jsonOptions('POST', { ids: items.map((item) => item.id) }));
+    setMessage({ text: `${plural(started)} being taken offline.${skipped.length ? ` ${skipped.length} not started: ${[...new Set(skipped.map((item) => item.reason))].join(' ')}` : ''} The progress is shown under Saved clients.` });
+    await reload();
+  }
+
+  function remove(item) {
+    if (!window.confirm(`Remove ${item.host} from the saved list? Its name becomes free again.`)) return;
+    work('Removing…', async () => {
+      await api(`/api/onboarding/${item.id}`, { method: 'DELETE' });
+      await reload();
+    });
+  }
+
+  return { info, busy, message, running, creating, setMessage, work, reload, create, stop, takeOffline, remove };
+}
+
+export function Messages({ busy, message }) {
+  return (
+    <div role="status">
+      {busy && <p className="muted">{busy}</p>}
+      {message && <div className={`notice ${message.bad ? 'bad' : 'good'}`}>{message.text}</div>}
+    </div>
+  );
+}
+
+function Status({ item, steps, offlineSteps }) {
+  const step = item.step ?? 0;
+  if (item.status === 'created') return <Pill tone="good">Created</Pill>;
+  if (item.status === 'offline') return <><Pill>Offline</Pill><div className="muted">since {new Date(item.offlineAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}. Its data is kept</div></>;
+  if (item.status === 'removing') return <><Pill tone="warn">Being taken offline</Pill><div className="muted">{item.step === null ? 'In the queue' : offlineSteps[item.step]}</div></>;
+  if (item.status === 'remove_failed') return <><Pill tone="bad">Not completely offline</Pill><div className="field-error">{offlineSteps[step]}: {item.error}</div></>;
+  if (item.status === 'queued') return <Pill tone="info">In the queue</Pill>;
+  if (item.status === 'prepared') return <><Pill tone="info">Prepared</Pill><div className="muted">Waiting for the restart at the end</div></>;
+  if (item.status === 'creating') return <><Pill tone="info">Creating, step {step + 1} of {steps.length}</Pill><div className="muted">{steps[step]}</div></>;
+  if (item.status === 'failed') return <><Pill tone="bad">Stopped at step {step + 1} of {steps.length}</Pill><div className="field-error">{steps[step]}: {item.error}</div></>;
+  return <Pill>Waiting</Pill>;
+}
+
+/** The table with its progress line and the button that creates everything in it. */
+export function ClientTable({ clients, items, can, children }) {
+  const { info, busy, running, creating, create, stop, takeOffline, work, remove } = clients;
+  const [limit, setLimit] = useState(PAGE);
+  const ready = new Set(info.servers.filter((item) => item.canCreate).map((item) => item.name));
+  const isOpen = (item) => ['waiting', 'failed'].includes(item.status);
+  const creatable = items.filter((item) => isOpen(item) && ready.has(item.server));
+  const locked = running || Boolean(busy);
+  const counts = Object.entries(STATUSES).map(([status, label]) => [label, items.filter((item) => statusOf(item) === status).length]).filter(([, count]) => count);
+
+  return (
+    <section className="card">
+      <div className="filters">
+        {children}
+        <span className="muted">{counts.map(([label, count]) => `${label}: ${count}`).join(' · ')}</span>
+        <div className="push row-actions">
+          {can('clients.create') && creating && <button type="button" onClick={stop} disabled={Boolean(busy)}>Stop creating</button>}
+          {can('clients.create') && creatable.length > 0 && (
+            <button type="button" className="primary" disabled={locked} onClick={() => create(creatable)}>Create {plural(creatable.length)}</button>
+          )}
+        </div>
+      </div>
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>Client</th><th>Website</th><th>Server</th><th>Status</th><th>Saved</th><th aria-label="Actions" /></tr></thead>
+          <tbody>
+            {items.slice(0, limit).map((item) => (
+              <tr key={item.id}>
+                <td>{item.clientName}<div className="muted">{item.mobile}</div></td>
+                <td>{item.status === 'created' ? <a href={`https://${item.host}`} target="_blank" rel="noreferrer">{item.host}</a> : item.host}</td>
+                <td>{item.server}</td>
+                <td><Status item={item} steps={info.steps} offlineSteps={info.offlineSteps} /></td>
+                <td>{new Date(item.savedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}{item.savedBy && <div className="muted">@{item.savedBy}</div>}</td>
+                <td>
+                  <div className="row-actions">
+                    {can('clients.create') && isOpen(item) && (ready.has(item.server)
+                      ? <button type="button" aria-label={`Create ${item.host}`} disabled={locked} onClick={() => create([item])}>{item.status === 'failed' ? 'Try again' : 'Create'}</button>
+                      : <span className="muted">Create is not set up for this server</span>)}
+                    {can('clients.create') && item.status === 'offline' && ready.has(item.server) && (
+                      <button type="button" aria-label={`Bring ${item.host} back online`} disabled={locked} onClick={() => create([item])}>Bring back online</button>
+                    )}
+                    {can('clients.remove') && item.status === 'remove_failed' && (
+                      <button type="button" aria-label={`Take ${item.host} offline again`} disabled={locked} onClick={() => work('Starting…', () => takeOffline([item]))}>Try again</button>
+                    )}
+                    {can('clients.remove') && isOpen(item) && !item.dnsStarted && !item.offlineAt && (
+                      <button type="button" aria-label={`Remove ${item.host} from the list`} disabled={Boolean(busy)} onClick={() => remove(item)}>Remove</button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!items.length && <p className="empty">No clients match.</p>}
+      </div>
+      {items.length > limit && <div className="card-foot"><button type="button" onClick={() => setLimit(limit + PAGE)}>Show {Math.min(PAGE, items.length - limit)} more of {items.length}</button></div>}
+    </section>
+  );
+}
+
+const optionsOf = (items, key) => [...new Set(items.map((item) => item[key]))].sort();
+
+export default function SavedClients({ clients, can }) {
+  const { info, busy, message } = clients;
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState('');
+  const [server, setServer] = useState('');
+  const [mainDomain, setMainDomain] = useState('');
+  if (!info) return <Messages busy={busy || (message ? '' : 'Loading…')} message={message} />;
+
+  const text = search.trim().toLowerCase();
+  const shown = info.saved.filter((item) => (!text || `${item.clientName} ${item.mobile} ${item.host}`.toLowerCase().includes(text))
+    && (!status || statusOf(item) === status)
+    && (!server || item.server === server)
+    && (!mainDomain || item.mainDomain === mainDomain)).reverse();
+
+  return (
+    <>
+      <Messages busy={busy} message={message} />
+      {info.saved.length ? (
+        <ClientTable clients={clients} items={shown} can={can}>
+          <input type="search" aria-label="Search saved clients" placeholder="Search name, number or website" value={search} onChange={(event) => setSearch(event.target.value)} />
+          <select aria-label="Status" value={status} onChange={(event) => setStatus(event.target.value)}>
+            <option value="">Any status</option>
+            {Object.entries(STATUSES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+          <select aria-label="Server" value={server} onChange={(event) => setServer(event.target.value)}>
+            <option value="">All servers</option>
+            {optionsOf(info.saved, 'server').map((name) => <option key={name}>{name}</option>)}
+          </select>
+          <select aria-label="Main domain" value={mainDomain} onChange={(event) => setMainDomain(event.target.value)}>
+            <option value="">All main domains</option>
+            {optionsOf(info.saved, 'mainDomain').map((name) => <option key={name}>{name}</option>)}
+          </select>
+        </ClientTable>
+      ) : <div className="card"><p className="empty">No clients are saved yet. Upload them under Add clients.</p></div>}
+    </>
+  );
+}

@@ -1,0 +1,14 @@
+services:
+  app:
+    build: .
+    container_name: cc_onboard_app
+    env_file: .env
+    ports:
+      # This computer only. On the server, Nginx sits in front.
+      - "127.0.0.1:4000:4000"
+    volumes:
+      - onboarding_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  onboarding_data:

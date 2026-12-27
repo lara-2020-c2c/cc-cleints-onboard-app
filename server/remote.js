@@ -1,0 +1,44 @@
+import { readFileSync } from 'node:fs';
+import https from 'node:https';
+import { runOnServer } from './tunnel.js';
+
+const SCRIPT = readFileSync(new URL('./remote.py', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+
+export const problem = (message) => Object.assign(new Error(message), { expose: true });
+export const describe = (error) => (error.expose || error.status ? error.message : `The server could not be reached (${error.code || error.message})`);
+
+/**
+ * Returns a function that runs one step of remote.py for some clients. It gives back a map
+ * with the web address and problem of each client that failed.
+ */
+export function createRemote({ privateKey, run = runOnServer }) {
+  return async function remote(step, items, ip, target, timeoutMs) {
+    const { username, hostKey, ...settings } = target;
+    const clients = items.map((item) => ({ host: item.host, admin: item.clientName, mobile: item.mobile }));
+    // Sent as part of the script: a command line is too short for many clients.
+    const input = `SETTINGS = '${Buffer.from(JSON.stringify({ ...settings, clients })).toString('base64')}'\n${SCRIPT}`;
+    const output = await run({ host: ip, username, hostKey, privateKey }, `python3 - ${step}`, input, timeoutMs);
+    if (/^DONE$/m.test(output)) return new Map([...output.matchAll(/^FAILED (\S+): (.+)$/gm)].map(([, host, message]) => [host, message]));
+    const message = /^PROBLEM: (.+)$/m.exec(output)?.[1];
+    if (!message) console.error(`Step ${step} on ${ip}:`, output.slice(-1000));
+    throw problem(message ?? 'The server gave an unexpected answer');
+  };
+}
+
+/** Opens the site on the server's address with normal certificate checks. */
+export function openSite(host, ip, path) {
+  return new Promise((resolve, reject) => {
+    const request = https.get({ host: ip, servername: host, path, headers: { Host: host }, agent: false, timeout: 15_000 }, (response) => {
+      response.resume();
+      resolve(response.statusCode);
+    });
+    request.on('timeout', () => request.destroy(new Error('no answer')));
+    request.on('error', reject);
+  });
+}
+
+/** The name of a DNS record without its main domain. */
+export const plainName = (name, domain) => {
+  const plain = name.toLowerCase().replace(/\.$/, '');
+  return plain.endsWith(`.${domain}`) ? plain.slice(0, -domain.length - 1) : plain;
+};
