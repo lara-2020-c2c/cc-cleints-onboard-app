@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { csvText, dayOf, excelCells, excelColumns, isBetween, reportName, saveFile } from './report.js';
 import { Pill, jsonOptions } from './ui.jsx';
 
 const PAGE = 100;
@@ -69,13 +70,13 @@ export function useSavedClients(api, onFinished) {
 
   /** Asked and confirmed by the page that calls it. */
   async function takeOffline(items) {
-    const { started, skipped } = await api('/api/onboarding/offline', jsonOptions('POST', { ids: items.map((item) => item.id) }));
+    const { started, skipped } = await api('/api/onboarding/offline', jsonOptions('POST', { ids: items.filter((item) => item.id).map((item) => item.id), hosts: items.filter((item) => !item.id).map((item) => item.host) }));
     setMessage({ text: `${plural(started)} being taken offline.${skipped.length ? ` ${skipped.length} not started: ${[...new Set(skipped.map((item) => item.reason))].join(' ')}` : ''} The progress is shown under Saved clients.` });
     await reload();
   }
 
   function remove(item) {
-    if (!window.confirm(`Remove ${item.host} from the saved list? Its name becomes free again.`)) return;
+    if (!window.confirm(`Remove ${item.host} from the saved list? ${item.status === 'remove_failed' ? 'Its website stays as it is.' : 'Its name becomes free again.'}`)) return;
     work('Removing…', async () => {
       await api(`/api/onboarding/${item.id}`, { method: 'DELETE' });
       await reload();
@@ -94,10 +95,12 @@ export function Messages({ busy, message }) {
   );
 }
 
+const formatTime = (value) => new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
 function Status({ item, steps, offlineSteps }) {
   const step = item.step ?? 0;
   if (item.status === 'created') return <Pill tone="good">Created</Pill>;
-  if (item.status === 'offline') return <><Pill>Offline</Pill><div className="muted">since {new Date(item.offlineAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}. Its data is kept</div></>;
+  if (item.status === 'offline') return <><Pill>Offline</Pill><div className="muted">since {new Date(item.offlineAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}. {item.hasData === false ? 'It had no data in the client app' : 'Its data is kept'}</div></>;
   if (item.status === 'removing') return <><Pill tone="warn">Being taken offline</Pill><div className="muted">{item.step === null ? 'In the queue' : offlineSteps[item.step]}</div></>;
   if (item.status === 'remove_failed') return <><Pill tone="bad">Not completely offline</Pill><div className="field-error">{offlineSteps[step]}: {item.error}</div></>;
   if (item.status === 'queued') return <Pill tone="info">In the queue</Pill>;
@@ -113,6 +116,8 @@ export function ClientTable({ clients, items, can, children }) {
   const [limit, setLimit] = useState(PAGE);
   const ready = new Set(info.servers.filter((item) => item.canCreate).map((item) => item.name));
   const isOpen = (item) => ['waiting', 'failed'].includes(item.status);
+  // Nothing of these clients is left, or nothing was changed yet.
+  const isFree = (item) => item.imported && (item.status === 'offline' ? item.hasData === false : item.status === 'remove_failed' && !item.removalStarted);
   const creatable = items.filter((item) => isOpen(item) && ready.has(item.server));
   const locked = running || Boolean(busy);
   const counts = Object.entries(STATUSES).map(([status, label]) => [label, items.filter((item) => statusOf(item) === status).length]).filter(([, count]) => count);
@@ -131,27 +136,28 @@ export function ClientTable({ clients, items, can, children }) {
       </div>
       <div className="table-wrap">
         <table>
-          <thead><tr><th>Client</th><th>Website</th><th>Server</th><th>Status</th><th>Saved</th><th aria-label="Actions" /></tr></thead>
+          <thead><tr><th>Client</th><th>Website</th><th>Server</th><th>Status</th><th>Saved</th><th>Created</th><th aria-label="Actions" /></tr></thead>
           <tbody>
             {items.slice(0, limit).map((item) => (
               <tr key={item.id}>
-                <td>{item.clientName}<div className="muted">{item.mobile}</div></td>
+                <td>{item.clientName || <span className="muted">Not known</span>}<div className="muted">{item.mobile}</div></td>
                 <td>{item.status === 'created' ? <a href={`https://${item.host}`} target="_blank" rel="noreferrer">{item.host}</a> : item.host}</td>
                 <td>{item.server}</td>
                 <td><Status item={item} steps={info.steps} offlineSteps={info.offlineSteps} /></td>
-                <td>{new Date(item.savedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}{item.savedBy && <div className="muted">@{item.savedBy}</div>}</td>
+                <td>{formatTime(item.savedAt)}{item.savedBy && <div className="muted">@{item.savedBy}</div>}</td>
+                <td>{item.createdAt ? formatTime(item.createdAt) : '—'}</td>
                 <td>
                   <div className="row-actions">
                     {can('clients.create') && isOpen(item) && (ready.has(item.server)
                       ? <button type="button" aria-label={`Create ${item.host}`} disabled={locked} onClick={() => create([item])}>{item.status === 'failed' ? 'Try again' : 'Create'}</button>
                       : <span className="muted">Create is not set up for this server</span>)}
-                    {can('clients.create') && item.status === 'offline' && ready.has(item.server) && (
+                    {can('clients.create') && item.status === 'offline' && item.clientName && ready.has(item.server) && (
                       <button type="button" aria-label={`Bring ${item.host} back online`} disabled={locked} onClick={() => create([item])}>Bring back online</button>
                     )}
                     {can('clients.remove') && item.status === 'remove_failed' && (
                       <button type="button" aria-label={`Take ${item.host} offline again`} disabled={locked} onClick={() => work('Starting…', () => takeOffline([item]))}>Try again</button>
                     )}
-                    {can('clients.remove') && isOpen(item) && !item.dnsStarted && !item.offlineAt && (
+                    {can('clients.remove') && (isFree(item) || (isOpen(item) && !item.dnsStarted && !item.offlineAt)) && (
                       <button type="button" aria-label={`Remove ${item.host} from the list`} disabled={Boolean(busy)} onClick={() => remove(item)}>Remove</button>
                     )}
                   </div>
@@ -167,10 +173,25 @@ export function ClientTable({ clients, items, can, children }) {
   );
 }
 
+const statusLabel = (item) => STATUSES[statusOf(item)] ?? item.status;
+
+async function download(items, days, extension) {
+  let blob;
+  if (extension === 'csv') blob = new Blob([csvText(items, statusLabel)], { type: 'text/csv;charset=utf-8' });
+  else {
+    const { default: writeExcelFile } = await import('write-excel-file/universal-single-thread');
+    blob = await writeExcelFile(excelCells(items, statusLabel), { columns: excelColumns() }).toBlob();
+  }
+  saveFile(blob, reportName(days, extension));
+}
+
+const ANY_DAY = { from: '', to: '' };
+
 const optionsOf = (items, key) => [...new Set(items.map((item) => item[key]))].sort();
 
 export default function SavedClients({ clients, can }) {
-  const { info, busy, message } = clients;
+  const { info, busy, message, work } = clients;
+  const [days, setDays] = useState({ dateKey: 'createdAt', ...ANY_DAY });
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
   const [server, setServer] = useState('');
@@ -181,7 +202,10 @@ export default function SavedClients({ clients, can }) {
   const shown = info.saved.filter((item) => (!text || `${item.clientName} ${item.mobile} ${item.host}`.toLowerCase().includes(text))
     && (!status || statusOf(item) === status)
     && (!server || item.server === server)
-    && (!mainDomain || item.mainDomain === mainDomain)).reverse();
+    && (!mainDomain || item.mainDomain === mainDomain)
+    && isBetween(item[days.dateKey], days.from, days.to)).reverse();
+  const today = dayOf(Date.now());
+  const wrongOrder = days.from && days.to && days.from > days.to;
 
   return (
     <>
@@ -201,6 +225,22 @@ export default function SavedClients({ clients, can }) {
             <option value="">All main domains</option>
             {optionsOf(info.saved, 'mainDomain').map((name) => <option key={name}>{name}</option>)}
           </select>
+          <div className="date-row">
+            <select aria-label="Date to filter by" value={days.dateKey} onChange={(event) => setDays({ ...days, dateKey: event.target.value })}>
+              <option value="createdAt">Created date</option>
+              <option value="savedAt">Saved date</option>
+            </select>
+            <label>From <input type="date" value={days.from} max={today} onChange={(event) => setDays({ ...days, from: event.target.value })} /></label>
+            <label>To <input type="date" value={days.to} max={today} onChange={(event) => setDays({ ...days, to: event.target.value })} /></label>
+            <button type="button" onClick={() => setDays({ ...days, from: today, to: today })}>Today</button>
+            {(days.from || days.to) && <button type="button" onClick={() => setDays({ ...days, ...ANY_DAY })}>All dates</button>}
+            {wrongOrder && <span className="field-error">The From date is after the To date.</span>}
+            <div className="push row-actions">
+              {[['xlsx', 'Excel'], ['csv', 'CSV']].map(([extension, name]) => (
+                <button key={extension} type="button" className="primary" disabled={!shown.length || Boolean(busy)} onClick={() => work('Preparing the file…', () => download(shown, days, extension))}>Download {name}</button>
+              ))}
+            </div>
+          </div>
         </ClientTable>
       ) : <div className="card"><p className="empty">No clients are saved yet. Upload them under Add clients.</p></div>}
     </>

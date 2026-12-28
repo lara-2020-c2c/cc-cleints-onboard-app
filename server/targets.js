@@ -16,11 +16,19 @@ const liveServer = (hostKey) => ({
   restart: ['env', 'PATH=/root/.nvm/versions/node/v24.14.0/bin:/usr/bin:/bin', 'pm2', 'restart', 'cc-backend'],
 });
 
+/**
+ * create: false means that clients can only be taken offline there.
+ * keep lists websites that are never taken offline.
+ */
 export const targets = {
   'dec21.clients': liveServer('SHA256:pVBnzbcav2Up4RpXU/x14UtuHI+O8OWeQMXd+QoS4a0'),
   'dec22.clients': liveServer('SHA256:k2tVR0vkGguFlE5E7CyzcAZpetdw0AQ2DSfHPBNSz/E'),
   'dec23.clients': liveServer('SHA256:GYfzjVGQUP5PMxo0eDo/58A2Ph0ZP1Cu1Kx2IurpYhw'),
   'srv1565281.hstgr.cloud': liveServer('SHA256:7OzCjIw7dKyGSA4eKaFkQhLkEU1y4kuYXdQKSDwRIn8'),
+  // Its client app does not start: its database has too many keys. Allow Create when that is repaired.
+  'b2c.clients': { ...liveServer('SHA256:JFNnyjPfVPqIvIedM3BJXG3MINW74pTVGzrZ34o6+B0'), create: false },
+  // An empty server without the client app. Its websites only exist in DNS.
+  'dec2425.clients': { ...liveServer('SHA256:DK5aESY4z42HJ3OkIAr/TKUD1Bz1z+17kCmsu1z7vZQ'), create: false },
   // A test copy of the client app. Its login codes are only written to its log.
   'closedcircuit.in': {
     username: 'root',
@@ -29,5 +37,7 @@ export const targets = {
     webRoot: '/var/www/cc-client-test/frontend/dist',
     port: 3001,
     restart: ['systemctl', 'restart', 'cc-client-test'],
+    // This app itself.
+    keep: ['onboard.closedcircuit.dev'],
   },
 };

@@ -2,7 +2,7 @@
 # create.js puts one line in front of this file: SETTINGS = '<settings in base64>'
 # Every step can be repeated safely. A problem with everything is printed as "PROBLEM: <text>",
 # a problem with one client as "FAILED <web address>: <text>", and "DONE" means the step finished.
-import base64, fcntl, glob, json, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request
+import base64, fcntl, glob, json, os, re, shutil, socket, subprocess, sys, time, urllib.error, urllib.request
 
 MARK = '# Managed by the client onboarding app'
 step = sys.argv[1]
@@ -36,6 +36,9 @@ def run(*command, timeout=60, env=None):
 for item in s['clients']:
     if not re.fullmatch(r'[a-z0-9-]+(\.[a-z0-9-]+)+', item['host']):
         stop('The web address is not valid')
+    # Older websites can be taken offline without knowing whose they are.
+    if step in ('look', 'offline'):
+        continue
     if not re.fullmatch(r'[6-9]\d{9}', item['mobile']) or not item['admin'] or re.search(r'[,;=|"\'`$\\<>#\x00-\x1f]', item['admin']):
         stop('The client name or mobile number is not valid')
 
@@ -360,9 +363,199 @@ def database(text, query):
     return [line.split('\t') for line in result.stdout.splitlines()]
 
 
+def own_names(client):
+    return {client['host'], f"www.{client['host']}"}
+
+
+def nothing_here():
+    """A new server without Nginx and client app: its websites only exist in DNS."""
+    return not shutil.which('nginx') and not os.path.exists(s['envFile'])
+
+
+def look():
+    """Only reads. Tells what is needed to bring an older client back: its admin, and whether it has data."""
+    empty = nothing_here()
+    if not empty and not os.path.exists(s['envFile']):
+        stop('The settings of the client app were not found on this server')
+    text = '' if empty else with_lists(read(s['envFile']))
+    admins = [part.split('=', 1) for part in setting(text, 'TENANT_SUPER_ADMINS', ';')[1]] if text else []
+    owners = {part[0].strip().lower(): part[1] for part in admins if len(part) == 2}
+    for client in s['clients']:
+        host = client['host']
+        # The client app finds a client by its address without dots, also when it has no web address any more.
+        has_data = bool(text) and bool(database(text, 'SELECT t.id FROM tenants t LEFT JOIN tenant_domains d ON d.tenant_id = t.id '
+                                                      f"WHERE d.domain IN ('{host}', 'www.{host}') OR t.slug = '{host.replace('.', '')}' LIMIT 1"))
+        name, _, mobile = owners.get(host, '').rpartition(',')
+        found = json.dumps({'admin': name.strip(), 'mobile': mobile.strip(), 'hasData': has_data})
+        print(f'KNOWN {host}: {base64.b64encode(found.encode()).decode()}')
+
+
+def certificates():
+    """The names in each SSL certificate that Certbot keeps here."""
+    found = {}
+    for path in glob.glob(f'{CERTIFICATES}/*/fullchain.pem'):
+        text = run('openssl', 'x509', '-in', path, '-noout', '-ext', 'subjectAltName').stdout
+        found[path.split('/')[-2]] = re.findall(r'DNS:([^,\s]+)', text)
+    return found
+
+
+def is_elsewhere(name):
+    """True only when DNS clearly says that this name does not lead here any more."""
+    for attempt in range(3):
+        try:
+            return s['ip'] not in socket.gethostbyname_ex(name)[2]
+        except socket.gaierror as error:
+            if error.errno in (socket.EAI_NONAME, getattr(socket, 'EAI_NODATA', socket.EAI_NONAME)):
+                return True
+            time.sleep(2)
+    return False
+
+
+def leave_shared_certificates(going):
+    """
+    A certificate can only be renewed while all its names lead here. So before clients leave, certificates
+    they share with others are issued again without them. Returns the clients that can go on.
+    """
+    for name, names in certificates().items():
+        leaving = set().union(*(own_names(client) for client in going))
+        others = [other for other in names if other not in leaving]
+        if len(others) == len(names) or not others:
+            continue
+        # Names that are gone already would stop the renewal too.
+        left = [other for other in others if not is_elsewhere(other)]
+        if not left:
+            continue
+        renewal = f'{os.path.dirname(CERTIFICATES)}/renewal/{name}.conf'
+        settings = read(renewal) if os.path.exists(renewal) else ''
+        method = re.search(r'^authenticator\s*=\s*(\S+)', settings, re.M)
+        folder = re.search(r'^webroot_path\s*=\s*([^,\n]+)', settings, re.M)
+        command = ['certbot', 'certonly', '--non-interactive', '--agree-tos', '--cert-name', name, '--renew-with-new-domains',
+                   '--authenticator', method.group(1) if method else 'nginx', '--deploy-hook', 'systemctl reload nginx']
+        if folder and method and method.group(1) == 'webroot':
+            command += ['--webroot-path', folder.group(1).strip()]
+        for other in left:
+            command += ['-d', other]
+        result = run(*command, timeout=900)
+        if result.returncode or set(certificates().get(name, [])) != set(left):
+            details = [line.strip() for line in result.stdout.splitlines() if 'Detail:' in line or 'too many' in line.lower()]
+            for client in going:
+                if own_names(client) & set(names):
+                    failed(client, 'It shares an SSL certificate with other clients, and a new one without it was not issued, so its website was not changed. '
+                                   + (details[0][:200] if details else 'See /var/log/letsencrypt/letsencrypt.log on the server'))
+            going = [client for client in going if not own_names(client) & set(names)]
+    return going
+
+
+def directives(text):
+    """Nginx settings as a list of (words, start, end, inner list or None). A word is (text, start, end)."""
+    pattern = r'''#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{};]|(?:\$\{\w+\}|\\.|[^\s{};"'\\])+|\s+'''
+    tokens = re.finditer(pattern, text, re.S)
+
+    def level(inside):
+        found, words = [], []
+        for token in tokens:
+            value = token.group()
+            if value[0] == '#' or value.isspace():
+                continue
+            if value == '}':
+                if not inside or words:
+                    raise ValueError
+                return found, token.end()
+            if value in ';{':
+                inner, end = level(True) if value == '{' else (None, token.end())
+                found.append((words, words[0][1] if words else token.start(), end, inner))
+                words = []
+            else:
+                words.append((value, token.start(), token.end()))
+        if inside or words:
+            raise ValueError
+        return found, len(text)
+    return level(False)[0]
+
+
+def without_names(text, leaving):
+    """The same Nginx file without these names. A website that has no other names is removed completely."""
+    cuts = []
+
+    def cut(start, end):
+        # With the spaces before it, and with the end of its line when nothing else is on that line.
+        while start and text[start - 1] in ' \t':
+            start -= 1
+        if not start or text[start - 1] == '\n':
+            end = re.compile(r'([ \t]*# managed by Certbot)?[ \t]*\n?').match(text, end).end()
+        cuts.append((start, end))
+
+    def visit(items):
+        for words, start, end, inner in items:
+            if inner is None:
+                continue
+            if not words or words[0][0] != 'server':
+                visit(inner)
+                continue
+            lists = [item for item in inner if item[0] and item[0][0][0] == 'server_name']
+            names = [word for item in lists for word in item[0][1:]]
+            gone = [word for word in names if word[0].strip('"\'').lower() in leaving]
+            if not gone:
+                continue
+            if len(gone) == len(names):
+                cut(start, end)
+                continue
+            for item in lists:
+                if all(word in gone for word in item[0][1:]):
+                    cut(item[1], item[2])
+                else:
+                    for word in item[0][1:]:
+                        if word in gone:
+                            cut(word[1], word[2])
+            for item in inner:
+                # Certbot adds: if ($host = <name>) { return 301 ...; }
+                condition = re.fullmatch(r'if \(\s*\$host = "?([^")\s]+)"?\s*\)', ' '.join(word[0] for word in item[0]))
+                if condition and condition.group(1).lower() in leaving:
+                    cut(item[1], item[2])
+    visit(directives(text))
+
+    result, position = [], 0
+    for start, end in sorted(cuts):
+        result.append(text[position:max(start, position)])
+        position = max(position, end)
+    return ''.join(result) + text[position:]
+
+
+def leave_shared_files(going):
+    """Takes the names of these clients out of Nginx files that were not made by this app. Returns the clients that can go on."""
+    leaving = set().union(*(own_names(client) for client in going))
+    paths = {os.path.realpath(path) for path in re.findall(r'^# configuration file (.+):$', run('nginx', '-T').stdout, re.M)}
+    old = {path: read(path) for path in paths if path.startswith(SITES + '/')}
+    try:
+        new = {path: without_names(text, leaving) for path, text in old.items() if any(name in text for name in leaving)}
+    except ValueError:
+        stop('The Nginx files on this server could not be understood, so they were not changed')
+    changed = [path for path in new if new[path] != old[path]]
+    if not changed:
+        return going
+    backup = f"/var/backups/cc-onboard/{time.strftime('%Y%m%d-%H%M%S')}"
+    for path in changed:
+        os.makedirs(os.path.dirname(backup + path), mode=0o700, exist_ok=True)
+        shutil.copy2(path, backup + path)
+    for path in changed:
+        replace_file(path, new[path])
+    if not nginx_accepts():
+        for path in changed:
+            replace_file(path, old[path])
+        for client in going:
+            failed(client, 'Nginx did not accept its settings without this website, so they were put back')
+        return []
+    reload_nginx()
+    return going
+
+
 def offline():
     """Switches clients off. Their data stays in the database and in the uploaded files."""
+    if nothing_here():
+        return
     path = s['envFile']
+    if not os.path.exists(path):
+        stop('The settings of the client app were not found on this server')
     text = with_lists(read(path))
     if not nginx_accepts():
         stop('Nginx already has a problem on this server, so nothing was changed')
@@ -373,24 +566,25 @@ def offline():
     going, tenants = [], []
     for client in s['clients']:
         host = client['host']
-        own = {host, f'www.{host}'}
+        own = own_names(client)
         rows = database(text, 'SELECT o.tenant_id, o.domain FROM tenant_domains d JOIN tenant_domains o ON o.tenant_id = d.tenant_id '
                               f"WHERE d.domain IN ('{host}', 'www.{host}')")
         if host == main or (plain_setting(text, 'DEFAULT_TENANT_ID') and domains[:1] == [host]):
             # The next start of the client app would bring it back, or give its identity to the next one in the list.
             failed(client, 'This is the default client of the client app, so it cannot be taken offline here')
-        elif os.path.exists(available(host)) and MARK not in read(available(host)):
-            failed(client, f'{available(host)} was not made by this app')
         elif {domain.lower() for _, domain in rows} - own:
             failed(client, 'This client also uses another web address. Remove that one in the client app first')
         elif not all(re.fullmatch(r'[0-9a-fA-F-]{36}', tenant) for tenant, _ in rows):
             failed(client, 'The client app has an unexpected identity for this client')
         else:
             going.append(client)
-            tenants.extend({tenant for tenant, _ in rows})
+            tenants.append((client, {tenant for tenant, _ in rows}))
+    # Before anything else, because this is the only part that needs Let's Encrypt to agree.
+    going = leave_shared_certificates(going) if going else []
     if not going:
         return
     hosts = {client['host'] for client in going}
+    tenants = [tenant for client, ids in tenants if client in going for tenant in ids]
 
     # From the settings first, so that a restart at any moment does not bring these clients back.
     new = text
@@ -408,25 +602,29 @@ def offline():
         database(text, f"START TRANSACTION; UPDATE tenants SET status = 'suspended' WHERE id IN ({ids}); "
                        f'DELETE FROM tenant_domains WHERE tenant_id IN ({ids}); COMMIT;')
 
-    linked = [client for client in going if os.path.lexists(enabled(client['host']))]
+    def ours(client):
+        return os.path.exists(available(client['host'])) and MARK in read(available(client['host']))
+
+    linked = [client for client in going if ours(client) and os.path.lexists(enabled(client['host']))]
     off = apply_sites(linked, lambda c: os.unlink(enabled(c['host'])), lambda c: os.symlink(available(c['host']), enabled(c['host'])),
                       'Nginx did not accept its settings without this website') if linked else []
     unlinked = [client for client in going if client not in linked]
     for client in off + unlinked:
-        if os.path.exists(available(client['host'])):
+        if ours(client):
             os.unlink(available(client['host']))
 
     # Only now: Nginx does not start when a certificate it uses is missing.
+    done = off + (leave_shared_files(unlinked) if unlinked else [])
+    leaving = set().union(*(own_names(client) for client in done))
     in_use = run('nginx', '-T').stdout
-    for client in off + unlinked:
-        host = client['host']
-        if not os.path.isdir(f'{CERTIFICATES}/{host}'):
+    for name, names in certificates().items():
+        if not names or not set(names) <= leaving:
             continue
-        if f'/{host}/' in in_use:
-            failed(client, 'Its SSL certificate is still used by another website on this server')
-        elif run('certbot', 'delete', '--non-interactive', '--cert-name', host, timeout=120).returncode:
+        client = next(client for client in done if own_names(client) & set(names))
+        # Kept while Nginx still uses it for another name, because Nginx would not start without it.
+        if f'{CERTIFICATES}/{name}/' not in in_use and run('certbot', 'delete', '--non-interactive', '--cert-name', name, timeout=120).returncode:
             failed(client, 'Its SSL certificate could not be deleted')
 
 
-{'check': check, 'nginx': nginx, 'ssl': ssl, 'https': https, 'clients': clients, 'offline': offline}[step]()
+{'check': check, 'nginx': nginx, 'ssl': ssl, 'https': https, 'clients': clients, 'look': look, 'offline': offline}[step]()
 print('DONE')

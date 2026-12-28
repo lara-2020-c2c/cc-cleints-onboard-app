@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import Placement from './Placement.jsx';
 import { ClientTable, Messages, plural } from './SavedClients.jsx';
+import { saveFile } from './report.js';
 import { COLUMNS, rowsFromSheet, templateCells, templateColumns } from './sheet.js';
 import { jsonOptions } from './ui.jsx';
 
@@ -10,12 +11,7 @@ const PLACE = ['mainDomain', 'server'];
 
 async function downloadTemplate() {
   const { default: writeExcelFile } = await import('write-excel-file/universal-single-thread');
-  const blob = await writeExcelFile(templateCells(), { columns: templateColumns() }).toBlob();
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  link.download = 'new-clients.xlsx';
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  saveFile(await writeExcelFile(templateCells(), { columns: templateColumns() }).toBlob(), 'new-clients.xlsx');
 }
 
 async function readFile(file) {

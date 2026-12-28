@@ -1,7 +1,7 @@
 import { Resolver, resolve4, resolveNs } from 'node:dns/promises';
 import { roomLeft } from './certificates.js';
-import { needsCertificate } from './onboarding.js';
-import { createRemote, describe, openSite, plainName, problem } from './remote.js';
+import { canCreateOn, needsCertificate, whyNotCreatable } from './onboarding.js';
+import { createRemote, describe, dnsNames, openSite, problem, recordsFor } from './remote.js';
 
 const DNS_WAIT_MS = 3 * 60 * 1000;
 // Clients are prepared in small groups, so a stop or a broken server never leaves many of them half done.
@@ -56,15 +56,15 @@ export function createCreator({
   const orders = new Map();
 
   async function addDns(item, ip, zones) {
-    const names = [item.subdomain, `www.${item.subdomain}`];
+    const names = dnsNames(item);
     if (!zones.has(item.mainDomain)) zones.set(item.mainDomain, await hostinger.readZone(item.mainDomain));
     const missing = [];
     for (const name of names) {
-      const found = zones.get(item.mainDomain).filter((set) => plainName(set.name, item.mainDomain) === name);
+      const found = recordsFor(zones.get(item.mainDomain), item, name);
       const isOurs = item.dnsStarted && found.length === 1 && found[0].type === 'A'
         && found[0].records.length === 1 && found[0].records[0].content.trim() === ip;
       if (!found.length) missing.push(name);
-      else if (!isOurs) throw problem(`${name}.${item.mainDomain} already has a different DNS record. Nothing was changed.`);
+      else if (!isOurs) throw problem(`${name === '@' ? item.mainDomain : `${name}.${item.mainDomain}`} already has a different DNS record. Nothing was changed.`);
     }
     // Remembered first: if the app stops halfway, these records are known to be ours.
     if (!item.dnsStarted) await onboarding.update(item.id, { dnsStarted: true });
@@ -109,7 +109,7 @@ export function createCreator({
     if (!items.length) return [];
     try {
       await onboarding.update(items.map((item) => item.id), { status: 'creating', step });
-      const failed = await remote(name, items, ip, target, timeoutMs);
+      const { failed } = await remote(name, items, ip, target, timeoutMs);
       for (const item of items.filter((entry) => failed.has(entry.host))) await fail([item], step, problem(failed.get(item.host)), user);
       return items.filter((item) => !failed.has(item.host));
     } catch (error) {
@@ -149,7 +149,7 @@ export function createCreator({
     const added = await together(prepared, CLIENT, user, 'clients', ip, target, 60 * 60 * 1000);
     await each(added, WEBSITE, user, async (item) => {
       await siteReady(item.host, ip);
-      await onboarding.update(item.id, { status: 'created', createdAt: new Date().toISOString(), offlineAt: null });
+      await onboarding.update(item.id, { status: 'created', createdAt: item.createdAt ?? new Date().toISOString(), offlineAt: null, imported: undefined, hasData: undefined });
       audit.record(user, 'clients.created', `${item.host} created on ${item.server}`);
     });
   }
@@ -172,11 +172,13 @@ export function createCreator({
 
       // Counted before anything is added. Clients that already have a certificate need no new one.
       const usage = new Map();
-      for (const domain of new Set(wanted.filter((item) => targets[item.server] && needsCertificate(item)).map((item) => item.mainDomain))) {
+      for (const domain of new Set(wanted.filter((item) => canCreateOn(targets[item.server]) && needsCertificate(item)).map((item) => item.mainDomain))) {
         usage.set(domain, await certificates.usage(domain, { fresh: true }));
       }
       const { items, skipped } = await onboarding.begin(ids, (item) => {
-        if (!targets[item.server]) return `Creating clients is not set up for ${item.server} yet.`;
+        if (!canCreateOn(targets[item.server])) return `Creating clients is not set up for ${item.server} yet.`;
+        const unknown = whyNotCreatable(item);
+        if (unknown) return unknown;
         const server = serverOf(item.server);
         if (server?.state !== 'running' || !server.ips[0]) return `${item.server} is not running.`;
         if (!needsCertificate(item)) return null;

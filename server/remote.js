@@ -8,17 +8,22 @@ export const problem = (message) => Object.assign(new Error(message), { expose: 
 export const describe = (error) => (error.expose || error.status ? error.message : `The server could not be reached (${error.code || error.message})`);
 
 /**
- * Returns a function that runs one step of remote.py for some clients. It gives back a map
- * with the web address and problem of each client that failed.
+ * Returns a function that runs one step of remote.py for some clients. It gives back two maps
+ * by web address: the problem of each client that failed, and what the step found out about clients.
  */
 export function createRemote({ privateKey, run = runOnServer }) {
   return async function remote(step, items, ip, target, timeoutMs) {
     const { username, hostKey, ...settings } = target;
     const clients = items.map((item) => ({ host: item.host, admin: item.clientName, mobile: item.mobile }));
     // Sent as part of the script: a command line is too short for many clients.
-    const input = `SETTINGS = '${Buffer.from(JSON.stringify({ ...settings, clients })).toString('base64')}'\n${SCRIPT}`;
+    const input = `SETTINGS = '${Buffer.from(JSON.stringify({ ...settings, ip, clients })).toString('base64')}'\n${SCRIPT}`;
     const output = await run({ host: ip, username, hostKey, privateKey }, `python3 - ${step}`, input, timeoutMs);
-    if (/^DONE$/m.test(output)) return new Map([...output.matchAll(/^FAILED (\S+): (.+)$/gm)].map(([, host, message]) => [host, message]));
+    if (/^DONE$/m.test(output)) {
+      return {
+        failed: new Map([...output.matchAll(/^FAILED (\S+): (.+)$/gm)].map(([, host, message]) => [host, message])),
+        known: new Map([...output.matchAll(/^KNOWN (\S+): (\S+)$/gm)].map(([, host, found]) => [host, JSON.parse(Buffer.from(found, 'base64').toString())])),
+      };
+    }
     const message = /^PROBLEM: (.+)$/m.exec(output)?.[1];
     if (!message) console.error(`Step ${step} on ${ip}:`, output.slice(-1000));
     throw problem(message ?? 'The server gave an unexpected answer');
@@ -37,8 +42,16 @@ export function openSite(host, ip, path) {
   });
 }
 
-/** The name of a DNS record without its main domain. */
+/** The name of a DNS record without its main domain; '@' is the main domain itself. */
 export const plainName = (name, domain) => {
   const plain = name.toLowerCase().replace(/\.$/, '');
+  if (!plain || plain === domain) return '@';
   return plain.endsWith(`.${domain}`) ? plain.slice(0, -domain.length - 1) : plain;
 };
+
+/** The two DNS names of a client website. */
+export const dnsNames = (item) => (item.subdomain ? [item.subdomain, `www.${item.subdomain}`] : ['@', 'www']);
+
+/** All records of one name. A main domain also has records for mail and the like, which are not about its website. */
+export const recordsFor = (zone, item, name) => zone.filter((set) => plainName(set.name, item.mainDomain) === name
+  && (item.subdomain || ['A', 'AAAA', 'CNAME'].includes(set.type)));

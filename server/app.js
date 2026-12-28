@@ -100,9 +100,10 @@ export function createApp({ auth, users, audit, overview, onboarding, creator, o
     return res.json({ ok: true });
   });
   app.post('/api/onboarding/offline', auth.allow('clients.remove'), rowsBody, async (req, res) => {
-    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
-    const started = await offline.start(ids, req.user);
-    if (!started) return res.status(404).json({ error: 'These clients are not on the saved list' });
+    const list = (value) => (Array.isArray(value) ? value.map(String) : []);
+    // ids are saved clients, hosts are websites that were made before this app.
+    const started = await offline.start(list(req.body?.ids), req.user, list(req.body?.hosts));
+    if (!started) return res.status(404).json({ error: 'These websites were not found' });
     return res.status(202).json({ started: started.items.length, skipped: started.skipped });
   });
   app.delete('/api/onboarding/:id', auth.allow('clients.remove'), async (req, res) => {

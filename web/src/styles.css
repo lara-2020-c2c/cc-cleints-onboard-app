@@ -151,6 +151,8 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 input[type="checkbox"] { width: 16px; min-width: 0; min-height: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--accent); }
 .check { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .check input { margin: 0; }
+.date-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; flex: 1 0 100%; }
+.date-row label { display: flex; gap: 8px; align-items: center; font-size: 13px; }
 .push { margin-left: auto; }
 td.tick, th.tick { width: 1%; padding-right: 0; }
 .host-list { max-height: 220px; overflow-y: auto; margin: 0; padding-left: 18px; }

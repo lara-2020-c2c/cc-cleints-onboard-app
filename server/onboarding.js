@@ -10,21 +10,31 @@ const RESERVED = new Set([
 ]);
 
 // Servers that host client websites are named "<something>.clients" in Hostinger, or are set up in targets.js.
+export const canCreateOn = (target) => Boolean(target) && target.create !== false;
 export const isClientServer = (server) => server.name.endsWith('.clients') || server.name in targets;
 
 const CREATING = ['queued', 'creating', 'prepared'];
 const BUSY = [...CREATING, 'removing'];
 // Clients that had their website. Bringing one back asks for the same certificate again, which does not count.
 const HAD_WEBSITE = ['created', 'removing', 'remove_failed', 'offline'];
-export const needsCertificate = (item) => !HAD_WEBSITE.includes(item.status) && !item.hasCertificate;
+// Clients from before this app (imported) often shared a certificate with others, so for them it is a new one.
+export const needsCertificate = (item) => (item.imported || !HAD_WEBSITE.includes(item.status)) && !item.hasCertificate;
+const isWaiting = (item) => needsCertificate(item) && !HAD_WEBSITE.includes(item.status);
 
 // The client app recognises a client by its address without dots, so two addresses must also differ without them.
 const withoutDots = (host) => host.replaceAll('.', '');
 
+// The client app stores "domain=Name,Mobile;..." so these would corrupt its settings.
+const BAD_NAME = /[,;=|"'`$\\<>#]/;
+const MOBILE = /^[6-9]\d{9}$/;
+/** Clients from before this app do not always have a usable admin in the client app settings. */
+export const whyNotCreatable = (item) => (item.clientName && !BAD_NAME.test(item.clientName) && MOBILE.test(item.mobile)
+  ? null : `The admin of ${item.host} (name and mobile number) is not known or not valid, so it cannot be created here.`);
+
 const clean = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, 300);
 
 /** Same rule as the client app: 10 digits, with an optional 0 or 91 in front. */
-function normalizeMobile(value) {
+export function normalizeMobile(value) {
   const digits = clean(value).replace(/\D/g, '');
   if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
   if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
@@ -72,7 +82,7 @@ function nameChecker({ inventory, billingRows, saved }) {
     const host = `${name}.${domain}`;
     if (inventory.namesByDomain.get(domain)?.has(name)) return 'already has a website or DNS record';
     // The client app would give a new client with this name the old client's data.
-    if (savedHosts.get(host)?.offlineAt) return 'belongs to a client that was taken offline, and its data still exists';
+    if (savedHosts.get(host)?.offlineAt && savedHosts.get(host).hasData !== false) return 'belongs to a client that was taken offline, and its data still exists';
     if (savedHosts.has(host)) return 'is already on the saved list';
     if (billingRows?.has(host)) return 'was used by an earlier client';
     if (keys.has(withoutDots(host))) return 'is too similar to the address of another client';
@@ -147,10 +157,9 @@ export async function checkRows(input, { inventory, billingRows, saved, probe, c
 
     if (!row.clientName) errors.clientName = 'Enter the client name';
     else if (row.clientName.length > 100) errors.clientName = 'Use 100 characters or fewer';
-    // The client app stores "domain=Name,Mobile;..." so these would corrupt its settings.
-    else if (/[,;=|"'`$\\<>#]/.test(row.clientName)) errors.clientName = 'Remove special characters such as , ; = or quotes';
+    else if (BAD_NAME.test(row.clientName)) errors.clientName = 'Remove special characters such as , ; = or quotes';
 
-    if (!/^[6-9]\d{9}$/.test(row.mobile)) errors.mobile = 'Enter a 10-digit Indian mobile number';
+    if (!MOBILE.test(row.mobile)) errors.mobile = 'Enter a 10-digit Indian mobile number';
 
     const domain = domains.get(row.mainDomain);
     if (!row.mainDomain) errors.mainDomain = 'Choose a main domain';
@@ -182,7 +191,7 @@ export async function checkRows(input, { inventory, billingRows, saved, probe, c
 
   const warnings = [];
   for (const { domain, left } of certificates) {
-    const waiting = saved.filter((item) => item.mainDomain === domain && needsCertificate(item)).length;
+    const waiting = saved.filter((item) => item.mainDomain === domain && isWaiting(item)).length;
     const added = rows.filter((row) => row.mainDomain === domain).length;
     if (waiting + added > left) {
       warnings.push(`${domain}: ${left} new SSL certificates are possible now, but ${waiting + added} are needed${waiting ? ` (${added} in this list, ${waiting} already saved)` : ''}. Choose another main domain for ${waiting + added - left} of them, or create those later: one more becomes possible about every 3.5 hours.`);
@@ -193,7 +202,7 @@ export async function checkRows(input, { inventory, billingRows, saved, probe, c
   return { rows: checked, warnings, ready: checked.every((row) => !Object.keys(row.errors).length) };
 }
 
-export function createOnboarding({ overview, store, certificates, probe = canConnect, canCreate = (name) => name in targets }) {
+export function createOnboarding({ overview, store, certificates, probe = canConnect, servers: known = targets, canCreate = (name) => canCreateOn(known[name]) }) {
   let queue = Promise.resolve();
   // One change at a time, so two people cannot save the same name together.
   const exclusive = (task) => {
@@ -235,7 +244,7 @@ export function createOnboarding({ overview, store, certificates, probe = canCon
     if (servers.length && !working.length) reject(`${silent.join(', ')} ${silent.length === 1 ? 'is' : 'are'} not answering website requests. Choose another server.`);
 
     const usage = await usageOf(domains.map((item) => item.domain));
-    const waiting = (domain) => saved.filter((item) => item.mainDomain === domain && needsCertificate(item)).length;
+    const waiting = (domain) => saved.filter((item) => item.mainDomain === domain && isWaiting(item)).length;
     const placed = splitRows(rows, {
       servers: working,
       domains: domains.map(({ domain }) => ({ domain, room: (usage.find((item) => item.domain === domain)?.left ?? 0) - waiting(domain) })),
@@ -254,29 +263,38 @@ export function createOnboarding({ overview, store, certificates, probe = canCon
   }
 
   const conflict = (message) => Object.assign(new Error(message), { status: 409, expose: true });
-  const change = (ids, fieldsOf) => store.save(store.list().map((item) => (ids.has(item.id) ? { ...item, ...fieldsOf(item) } : item)));
+  /** fieldsOf gives the new fields of an item, or null to take it off the list. */
+  const change = (ids, fieldsOf, added = []) => store.save([...store.list(), ...added].flatMap((item) => {
+    if (!ids.has(item.id)) return [item];
+    const fields = fieldsOf(item);
+    return fields ? [{ ...item, ...fields }] : [];
+  }));
   const isBusy = () => store.list().some((item) => BUSY.includes(item.status));
 
   /** Marks the clients that have no reason against it and returns them as they were, with the reasons of the others. */
-  async function start(ids, whyNot, fieldsOf) {
+  async function start(ids, whyNot, fieldsOf, added = []) {
     if (isBusy()) throw conflict('Other clients are being created or taken offline. Wait until they are finished.');
     const wanted = new Set(ids);
     const items = [];
     const skipped = [];
-    for (const item of store.list().filter((entry) => wanted.has(entry.id))) {
+    for (const item of [...store.list().filter((entry) => wanted.has(entry.id)), ...added]) {
       const reason = whyNot(item);
       if (reason) skipped.push({ host: item.host, reason });
       else items.push(item);
     }
     if (!items.length) throw conflict(`${[...new Set(skipped.map((item) => item.reason))].join(' ')} Nothing was changed.`);
-    await change(new Set(items.map((item) => item.id)), fieldsOf);
+    await change(new Set(items.map((item) => item.id)), fieldsOf, added.filter((item) => items.includes(item)));
     return { items: items.map((item) => ({ ...item, ...fieldsOf(item) })), skipped };
   }
   // How a client was before it got into a queue.
   const idle = (item) => (item.offlineAt ? 'offline' : 'waiting');
 
+  // An older website that was only put on the list to take it offline, and was not touched yet.
+  const untouched = (item) => item.before === 'imported' && !item.removalStarted;
+
   function recovered(item) {
     if (item.status === 'removing') {
+      if (untouched(item)) return null;
       return item.removalStarted
         ? { status: 'remove_failed', error: 'The app was restarted while this client was being taken offline. Try again to finish it.' }
         : { status: item.before, before: undefined };
@@ -289,10 +307,11 @@ export function createOnboarding({ overview, store, certificates, probe = canCon
     async overview() {
       const { inventory } = await overview.snapshot({ withBilling: false });
       const saved = store.list();
-      const waiting = Map.groupBy(saved.filter(needsCertificate), (item) => item.mainDomain);
+      const waiting = Map.groupBy(saved.filter(isWaiting), (item) => item.mainDomain);
       return {
         saved,
-        servers: inventory.servers.filter(isClientServer).map(({ name, subdomains }) => ({ name, subdomains, canCreate: canCreate(name) })),
+        servers: inventory.servers.filter(isClientServer).map(({ name, subdomains }) => ({ name, subdomains, canCreate: canCreate(name), canRemove: name in known })),
+        keep: Object.values(known).flatMap((target) => target.keep ?? []),
         domains: inventory.domains
           .filter((item) => item.status === 'active' && !item.dnsError)
           .map(({ domain, subdomains }) => ({ domain, subdomains, waiting: waiting.get(domain)?.length ?? 0 })),
@@ -324,13 +343,19 @@ export function createOnboarding({ overview, store, certificates, probe = canCon
       if (item.status === 'remove_failed') return 'Finish taking this client offline first.';
       return whyNot(item);
     }, () => ({ status: 'queued', step: 0, error: null }))),
-    /** The same for taking clients offline. Unfinished ones can be taken offline too, to clean up their parts. */
-    beginRemoval: (ids, whyNot) => exclusive(() => start(ids, (item) => {
-      const possible = ['created', 'remove_failed'].includes(item.status) || (item.status === 'failed' && item.dnsStarted);
+    /**
+     * The same for taking clients offline. Unfinished ones can be taken offline too, to clean up their parts.
+     * sites are websites that were made before this app; they are put on the list.
+     */
+    beginRemoval: (ids, whyNot, sites = [], user = null) => exclusive(() => start(ids, (item) => {
+      const possible = ['imported', 'created', 'remove_failed'].includes(item.status) || (item.status === 'failed' && item.dnsStarted);
       return possible ? whyNot(item) : 'This client has no website to take offline.';
-    }, (item) => ({ status: 'removing', step: null, error: null, before: item.before ?? item.status }))),
+    }, (item) => ({ status: 'removing', step: null, error: null, before: item.before ?? item.status }), sites
+      .filter((site) => !store.list().some((item) => item.host === site.host))
+      .map((site) => ({ id: randomUUID(), clientName: '', mobile: '', ...site, imported: true, status: 'imported', savedAt: new Date().toISOString(), savedBy: user?.username })))),
     /** Puts clients that were not begun yet back to how they were before the queue. */
     release: (ids) => exclusive(() => change(new Set(ids), (item) => {
+      if (item.status === 'removing' && untouched(item)) return null;
       if (item.status === 'removing') return item.removalStarted ? { status: 'remove_failed', error: 'Not finished yet. Try again.' } : { status: item.before, before: undefined };
       return item.dnsStarted
         ? { status: 'failed', error: 'Stopped before this client was finished. Try again to finish it.' }
@@ -341,8 +366,9 @@ export function createOnboarding({ overview, store, certificates, probe = canCon
       recovered(item)))),
     remove: (id) => exclusive(async () => {
       const removed = store.list().find((item) => item.id === id);
-      if (removed?.offlineAt) throw conflict('The data of this client still exists, so its name must stay reserved.');
-      if (removed && (removed.dnsStarted || HAD_WEBSITE.includes(removed.status) || BUSY.includes(removed.status))) {
+      const free = removed?.imported && (removed.status === 'offline' ? removed.hasData === false : removed.status === 'remove_failed' && untouched(removed));
+      if (removed?.offlineAt && !free) throw conflict('The data of this client still exists, so its name must stay reserved.');
+      if (removed && !free && (removed.dnsStarted || HAD_WEBSITE.includes(removed.status) || BUSY.includes(removed.status))) {
         throw conflict('Parts of this client already exist or are being created, so it cannot be removed from the list.');
       }
       if (removed) await store.save(store.list().filter((item) => item !== removed));

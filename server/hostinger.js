@@ -20,7 +20,7 @@ function describe(status) {
 
 /**
  * The token has full account permissions, so this client can only read, with two exceptions:
- * addAddress adds one DNS record, and removeAddress removes one with exactly the given address.
+ * addAddress adds one DNS record, and removeRecord removes one with exactly the given value.
  */
 export function createHostingerClient({
   token,
@@ -96,10 +96,10 @@ export function createHostingerClient({
   const addAddress = (domain, name, ip) =>
     write('POST', `/api/dns/v1/zones/${encodeURIComponent(domain)}/records`, { name, type: 'A', content: ip, ttl: 14400 });
 
-  /** Removes one A record. Without `content` Hostinger would remove every A record of this name, so it is required here. */
-  async function removeAddress(domain, name, ip) {
-    if (!name || name === '@' || !ip) throw new Error('A subdomain name and its address are required');
-    await write('DELETE', `/api/dns/v1/zones/${encodeURIComponent(domain)}`, { filters: [{ name, type: 'A', content: ip }] })
+  /** Removes one record of a website. Without `content` Hostinger would remove every such record of this name, so it is required here. */
+  async function removeRecord(domain, { name, type, content }) {
+    if (!name || !content || !['A', 'CNAME'].includes(type)) throw new Error('The name, type and value of a website record are required');
+    await write('DELETE', `/api/dns/v1/zones/${encodeURIComponent(domain)}`, { filters: [{ name, type, content }] })
       .catch((error) => {
         // Nothing with this address is there any more, which is what we want.
         if (error.status !== 404) throw error;
@@ -142,5 +142,5 @@ export function createHostingerClient({
     return { vms, subscriptions, portfolio, zones };
   }
 
-  return { readAccount, readZone, readNameServers, addAddress, removeAddress };
+  return { readAccount, readZone, readNameServers, addAddress, removeRecord };
 }

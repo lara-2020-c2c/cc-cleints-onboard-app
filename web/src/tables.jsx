@@ -123,6 +123,8 @@ function BillingCells({ billing, contact }) {
 }
 
 function OfflinePanel({ items, onClose, onConfirm }) {
+  const paying = items.filter((item) => ['subscribed', 'trial'].includes(item.billing?.state)).length;
+  const older = items.filter((item) => !item.id || item.imported).length;
   const label = `Take ${items.length === 1 ? 'this website' : `these ${items.length} websites`} offline`;
   return (
     <SidePanel title={label} onClose={onClose}>
@@ -130,14 +132,16 @@ function OfflinePanel({ items, onClose, onConfirm }) {
         if (word.trim().toUpperCase() !== CONFIRM_WORD) throw new Error(`Type ${CONFIRM_WORD} to confirm.`);
         await onConfirm();
       }}>
-        <ul className="host-list">{items.map((item) => <li key={item.id}><strong>{item.host}</strong> <span className="muted">{item.clientName}, {item.server}</span></li>)}</ul>
+        <ul className="host-list">{items.map((item) => <li key={item.host}><strong>{item.host}</strong> <span className="muted">{[item.clientName, item.server].filter(Boolean).join(', ')}</span></li>)}</ul>
+        {paying > 0 && <div className="notice bad">{paying} of {items.length} {paying === 1 ? 'has' : 'have'} a running trial or subscription.</div>}
         <div>
           <strong>Removed now</strong>
-          <p className="muted">Access to the client app, the Nginx file, the SSL certificate and both DNS records. Other clients are not interrupted.</p>
+          <p className="muted">Access to the client app, the Nginx settings, the SSL certificate and the DNS records. Other clients are not interrupted.</p>
+          {older > 0 && <p className="muted">{older} of {items.length} {older === 1 ? 'was' : 'were'} made before this app. If a website shares its SSL certificate with others, they first get a new one without it. This can take a few minutes.</p>}
         </div>
         <div>
           <strong>Kept</strong>
-          <p className="muted">The client's data and files, and its name stays reserved. You can bring it back under Saved clients. Billing is not changed: cancel a running subscription there.</p>
+          <p className="muted">The client's data and files, and its name stays reserved. You can bring it back under Saved clients if its admin is known and Create is set up for its server. Billing is not changed: cancel a running subscription there.</p>
         </div>
         <Field label={`Type ${CONFIRM_WORD} to confirm`}><input name="word" autoComplete="off" required /></Field>
       </PanelForm>
@@ -154,11 +158,22 @@ export function SitesTable({ sites, servers, server, onServer, showBilling, chec
   const [onlyOurs, setOnlyOurs] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
-  // Websites made by this app, on servers it may change. Only these can be taken offline.
-  const ours = useMemo(() => {
-    const ready = new Set(clients.info?.servers.filter((item) => item.canCreate).map((item) => item.name));
-    return new Map(canRemove ? clients.info?.saved.filter((item) => ready.has(item.server) && (['created', 'remove_failed', 'removing'].includes(item.status) || (item.status === 'failed' && item.dnsStarted))).map((item) => [item.host, item]) : []);
-  }, [clients.info, canRemove]);
+  // What can be taken offline: websites on servers that this app may change, saved here or made before it.
+  const { removable, ours, open } = useMemo(() => {
+    const { info } = clients;
+    if (!info || !canRemove) return { removable: new Map(), ours: new Set(), open: new Set() };
+    const reachable = new Set(info.servers.filter((item) => item.canRemove).map((item) => item.name));
+    const saved = new Map(info.saved.map((item) => [item.host, item]));
+    const possible = (item) => !item || ['created', 'remove_failed', 'removing'].includes(item.status) || (item.status === 'failed' && item.dnsStarted);
+    return {
+      open: reachable,
+      ours: new Set(info.saved.filter((item) => !item.imported).map((item) => item.host)),
+      removable: new Map(sites
+        .filter((site) => reachable.has(site.serverName) && !info.keep.includes(site.host) && possible(saved.get(site.host)))
+        .map((site) => [site.host, { host: site.host, server: site.serverName, ...saved.get(site.host), billing: site.billing }])),
+    };
+  }, [clients.info, canRemove, sites]);
+  const closed = canRemove && clients.info && server && server !== OUTSIDE && !open.has(server);
 
   const shown = useMemo(() => {
     const text = search.trim().toLowerCase();
@@ -170,9 +185,9 @@ export function SitesTable({ sites, servers, server, onServer, showBilling, chec
       && (!onlyOurs || ours.has(site.host)));
   }, [sites, search, type, server, state, showBilling, onlyOurs, ours]);
 
-  const canTick = (host) => ours.has(host) && ours.get(host).status !== 'removing' && !clients.running;
+  const canTick = (host) => removable.has(host) && removable.get(host).status !== 'removing' && !clients.running;
   // Only what is ticked and visible, so a filter never hides something that is about to go offline.
-  const chosen = shown.filter((site) => ticked.has(site.host) && canTick(site.host)).map((site) => ours.get(site.host));
+  const chosen = shown.filter((site) => ticked.has(site.host) && canTick(site.host)).map((site) => removable.get(site.host));
   const tickable = shown.slice(0, limit).filter((site) => canTick(site.host));
   const allTicked = tickable.length > 0 && tickable.every((site) => ticked.has(site.host));
   const tick = (host) => {
@@ -204,18 +219,19 @@ export function SitesTable({ sites, servers, server, onServer, showBilling, chec
           </select>
         )}
         <span className="muted">{shown.length} of {sites.length}</span>
-        {ours.size > 0 && (
+        {removable.size > 0 && (
           <>
             <label className="check"><input type="checkbox" checked={onlyOurs} onChange={(event) => setOnlyOurs(event.target.checked)} />Only websites made by this app</label>
             <div className="push"><button type="button" className="danger-solid" disabled={!chosen.length} onClick={() => setConfirming(true)}>Take offline{chosen.length ? ` (${chosen.length})` : ''}</button></div>
           </>
         )}
       </div>
+      {closed && <p className="muted filters">Websites on {server} cannot be taken offline here, because this app is not set up for that server yet.</p>}
       <div className="table-wrap">
         <table>
           <thead>
             <tr>
-              {ours.size > 0 && <th className="tick"><input type="checkbox" aria-label="Choose all shown" checked={allTicked} disabled={!tickable.length} onChange={() => setTicked(new Set(allTicked ? [] : tickable.map((site) => site.host)))} /></th>}
+              {removable.size > 0 && <th className="tick"><input type="checkbox" aria-label="Choose all shown" checked={allTicked} disabled={!tickable.length} onChange={() => setTicked(new Set(allTicked ? [] : tickable.map((site) => site.host)))} /></th>}
               <th>Website</th><th>Server</th>
               {showBilling && <><th>Contact</th><th>Billing</th><th>Ends</th><th>Removal date</th></>}
               <th>SSL (live)</th>
@@ -224,10 +240,10 @@ export function SitesTable({ sites, servers, server, onServer, showBilling, chec
           <tbody>
             {shown.slice(0, limit).map((site) => (
               <tr key={site.host}>
-                {ours.size > 0 && <td className="tick">{ours.has(site.host) && <input type="checkbox" aria-label={`Choose ${site.host}`} checked={ticked.has(site.host) && canTick(site.host)} disabled={!canTick(site.host)} onChange={() => tick(site.host)} />}</td>}
+                {removable.size > 0 && <td className="tick">{removable.has(site.host) && <input type="checkbox" aria-label={`Choose ${site.host}`} checked={ticked.has(site.host) && canTick(site.host)} disabled={!canTick(site.host)} onChange={() => tick(site.host)} />}</td>}
                 <td>
                   <a href={`https://${site.host}`} target="_blank" rel="noreferrer">{site.host}</a>
-                  {ours.get(site.host)?.status === 'removing' && <div className="warn-text">Being taken offline</div>}
+                  {removable.get(site.host)?.status === 'removing' && <div className="warn-text">Being taken offline</div>}
                   {site.warnings.map((warning) => <div key={warning} className="warn-text">{warning}</div>)}
                 </td>
                 <td>{site.serverName || 'Not a server in this account'}<div className="muted mono">{site.ip}</div></td>

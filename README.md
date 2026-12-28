@@ -71,6 +71,8 @@ The split fills one main domain after the other, up to the SSL certificates it c
 
 A name counts as taken if it has any DNS record, is on the saved list, appears twice in the file, or was used by an earlier client (only when billing is connected).
 
+**Saved clients** can be filtered by the day they were saved or created. **Download Excel** and **Download CSV** give exactly the clients that the filters show, also those further down the page. Bringing a client back online does not change its created date. Clients made before this app have no created date.
+
 The list is kept in the `onboarding_data` Docker volume. Offered are the servers whose Hostinger name ends in `.clients` and those listed in `server/targets.js`. They must be answering on port 443.
 
 ## Creating a client
@@ -94,7 +96,7 @@ If a client fails, the list shows why, and **Try again** continues without repea
 
 ## Taking a client offline
 
-An admin ticks websites under **Websites**, presses **Take offline** and types OFFLINE. Only clients created by this app can be chosen. For each one the app then:
+An admin ticks websites under **Websites**, presses **Take offline** and types OFFLINE. Every website on a server in `server/targets.js` can be chosen, also those made before this app. For each one the app then:
 
 1. Checks that both DNS records only point to the client's server. If not, nothing is changed.
 2. On the server: removes the client from the client app's `.env`, sets it to suspended and removes its web addresses in the client app's database, removes its Nginx file, and deletes its certificate. The client app is not restarted.
@@ -105,12 +107,26 @@ The client's data and files stay, and its name stays reserved: the client app wo
 
 A client is refused if it uses more web addresses, or if it is the client app's default client (`DEFAULT_TENANT_DOMAIN`, or the first client when there is a `DEFAULT_TENANT_ID`): the next restart would bring it back or give its identity to another client.
 
+### Websites made before this app
+
+They are put on the saved list when they are taken offline. The differences:
+
+- **Shared SSL certificate:** a certificate can only be renewed while all its names lead to the server. So the certificate is first issued again without the clients that leave. If that fails, those clients are not changed. It counts as one new certificate for each shared certificate and run, so take many clients offline together.
+- **Shared Nginx files:** only the names of these clients are removed. A copy of each changed file is kept on the server in `/var/backups/cc-onboard`.
+- **Main domains:** only the website's address records are removed. Mail and other records stay.
+- **Bringing back:** the app reads the client's name and mobile number from the client app's `.env` before it removes them. If they are missing there, or Create is not set up for the server, the client cannot be brought back here. Its data is still kept.
+- **No data:** if the client app has no data for the website, it can be removed from the saved list afterwards, and its name is free again.
+
+Websites in `keep` in `server/targets.js` can never be taken offline.
+
 ### Servers that are set up
 
 | Server | Client app |
 |---|---|
 | dec21.clients, dec22.clients, dec23.clients, srv1565281.hstgr.cloud | Live, PM2 process `cc-backend` |
 | closedcircuit.in | Test copy, see below |
+| b2c.clients | Only Take offline: its client app does not start, because its database has too many keys |
+| dec2425.clients | Only Take offline: an empty server, so only DNS records are removed |
 
 The path to Node in `server/targets.js` contains its version. Change it there after a Node upgrade on a server.
 
