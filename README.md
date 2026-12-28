@@ -165,6 +165,8 @@ These dates are only displayed. Nothing is removed, and the client app does not 
 
 ## Limits
 
+Hostinger allows 90 requests a minute. It can block an address that asks too much for up to an hour. The app then sends nothing until the block is over, keeps showing the last data it has, and tells the time to try again. A restart forgets this data, so do not restart the app during a block.
+
 - Websites are found from DNS records, so a subdomain that is not a client is also listed.
 - Hostinger data is kept for 10 minutes. **Refresh** reads it again.
 - Domains whose DNS is managed outside Hostinger are marked as not readable.

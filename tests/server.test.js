@@ -104,6 +104,42 @@ test('Hostinger client only sends GET, retries a rate limit and survives one bad
   assert.match(result.zones['bad.example'].error, /404/);
 });
 
+test('when Hostinger blocks this address, nothing more is sent and old data stays', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-28T18:36:00Z') });
+  let blocked = false;
+  let sent = 0;
+  const client = createHostingerClient({
+    token: 'test',
+    sleep: async () => assert.fail('must not wait'),
+    fetchImpl: async (url) => {
+      sent += 1;
+      if (blocked && url.includes('/zones/')) return json({}, 429, { 'retry-after': '3390' });
+      return json(url.endsWith('/portfolio') ? Array.from({ length: 30 }, (_, index) => ({ domain: `d${index}.example` })) : []);
+    },
+  });
+  const overview = createOverview({ hostinger: client, readBilling: null });
+  assert.equal((await overview.read()).domains.length, 30);
+
+  blocked = true;
+  sent = 0;
+  const data = await overview.read({ force: true });
+  assert.equal(data.hostinger.status, 'stale');
+  assert.match(data.hostinger.message, /blocking requests.*after 1:03.am \(India time\)/i);
+  assert.ok(data.domains.every((item) => item.dnsError === null));
+  // Three account requests, and at most one for each of the three workers.
+  assert.ok(sent <= 6, String(sent));
+
+  sent = 0;
+  await assert.rejects(client.readZone('d1.example'), /blocking requests/);
+  await assert.rejects(client.addAddress('d1.example', 'abc', '192.0.2.1'), /blocking requests/);
+  assert.equal(sent, 0);
+
+  blocked = false;
+  t.mock.timers.tick(3391 * 1000);
+  await client.readZone('d1.example');
+  assert.equal(sent, 1);
+});
+
 test('billing failure hides statuses instead of guessing', async () => {
   const overview = createOverview({
     hostinger: { readAccount: async () => account },

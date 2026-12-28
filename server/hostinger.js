@@ -3,11 +3,21 @@ const MAX_ATTEMPTS = 3;
 const DNS_CONCURRENCY = 3;
 // Hostinger blocks IPs that keep hitting the limit, so stop a little before it.
 const RATE_LIMIT_RESERVE = 5;
+// The normal limit is over within a minute. When Hostinger asks for a longer pause, it has blocked this address.
+const LONGEST_PAUSE_S = 65;
 
 export class HostingerError extends Error {
   constructor(message, status = null) {
     super(message);
     this.status = status;
+  }
+}
+
+/** Hostinger blocks an address for up to an hour. Asking again before that could make it last longer. */
+export class HostingerBlockedError extends HostingerError {
+  constructor(until) {
+    const time = new Date(until + 60_000).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
+    super(`Hostinger is blocking requests from this app, because there were too many. Try again after ${time} (India time).`, 429);
   }
 }
 
@@ -28,6 +38,23 @@ export function createHostingerClient({
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) {
   let resumeAt = 0;
+  let blockedUntil = 0;
+
+  async function waitForTurn() {
+    const wait = resumeAt - Date.now();
+    if (wait > 0) await sleep(wait);
+    // Nothing is sent during a block.
+    if (blockedUntil > Date.now()) throw new HostingerBlockedError(blockedUntil);
+  }
+
+  /** After a refusal for being too fast. */
+  function pause(seconds) {
+    if (seconds > LONGEST_PAUSE_S) {
+      blockedUntil = Date.now() + seconds * 1000;
+      throw new HostingerBlockedError(blockedUntil);
+    }
+    resumeAt = Date.now() + seconds * 1000;
+  }
 
   function obeyLimit(response) {
     const limit = /r=(\d+);\s*t=(\d+)/.exec(response.headers.get('ratelimit') || '');
@@ -36,8 +63,7 @@ export function createHostingerClient({
 
   async function get(path) {
     for (let attempt = 1; ; attempt += 1) {
-      const wait = resumeAt - Date.now();
-      if (wait > 0) await sleep(wait);
+      await waitForTurn();
 
       let response;
       try {
@@ -59,19 +85,19 @@ export function createHostingerClient({
         return Array.isArray(body) ? body : (body?.data ?? body);
       }
 
+      const retryAfter = Number(response.headers.get('retry-after')) || attempt;
+      if (response.status === 429) pause(retryAfter);
       const retryable = response.status === 429 || response.status >= 500;
       if (!retryable || attempt >= MAX_ATTEMPTS) {
         throw new HostingerError(describe(response.status), response.status);
       }
-      const retryAfter = Number(response.headers.get('retry-after')) || attempt;
-      resumeAt = Date.now() + Math.min(retryAfter, 65) * 1000;
+      pause(Math.min(retryAfter, LONGEST_PAUSE_S));
     }
   }
 
   /** Only repeated when Hostinger refused it for being too fast, because then nothing was changed. */
   async function write(method, path, body, attempt = 1) {
-    const wait = resumeAt - Date.now();
-    if (wait > 0) await sleep(wait);
+    await waitForTurn();
     let response;
     try {
       response = await fetchImpl(BASE_URL + path, {
@@ -85,9 +111,9 @@ export function createHostingerClient({
       throw new HostingerError('Could not reach the Hostinger API.');
     }
     obeyLimit(response);
-    if (response.status === 429 && attempt < MAX_ATTEMPTS) {
-      resumeAt = Date.now() + Math.min(Number(response.headers.get('retry-after')) || 60, 65) * 1000;
-      return write(method, path, body, attempt + 1);
+    if (response.status === 429) {
+      pause(Number(response.headers.get('retry-after')) || 60);
+      if (attempt < MAX_ATTEMPTS) return write(method, path, body, attempt + 1);
     }
     if (!response.ok) throw new HostingerError(describe(response.status), response.status);
   }
@@ -132,7 +158,8 @@ export function createHostingerClient({
         try {
           zones[domain] = { records: await readZone(domain) };
         } catch (error) {
-          if (error.status === 401) throw error;
+          // Without this, all remaining domains would look empty.
+          if (error.status === 401 || error instanceof HostingerBlockedError) throw error;
           zones[domain] = { records: [], error: error.message };
         }
       }
