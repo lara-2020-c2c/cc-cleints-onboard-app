@@ -11,6 +11,7 @@ import { createHostingerClient } from './hostinger.js';
 import { createOffline } from './offline.js';
 import { createOnboarding } from './onboarding.js';
 import { createOverview } from './overview.js';
+import { createProbe } from './remote.js';
 import { createStore } from './store.js';
 import { targets } from './targets.js';
 import { createUsers } from './users.js';
@@ -27,7 +28,9 @@ const overview = createOverview({
 });
 const auth = createAuth({ db, users, audit, secure: config.cookieSecure, setupCode });
 const certificates = createCertificates({ db, overview });
-const onboarding = createOnboarding({ overview, certificates, store: createStore(config.dataFile) });
+const onboarding = createOnboarding({
+  overview, certificates, store: createStore(config.dataFile), probe: createProbe({ targets, privateKey: config.sshPrivateKey }),
+});
 await onboarding.recover();
 const creator = createCreator({ onboarding, overview, hostinger, audit, targets, certificates, privateKey: config.sshPrivateKey });
 const offline = createOffline({ onboarding, overview, hostinger, audit, targets, privateKey: config.sshPrivateKey });

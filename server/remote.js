@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import https from 'node:https';
+import { canConnect } from './onboarding.js';
 import { runOnServer } from './tunnel.js';
 
 const SCRIPT = readFileSync(new URL('./remote.py', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
@@ -27,6 +28,25 @@ export function createRemote({ privateKey, run = runOnServer }) {
     const message = /^PROBLEM: (.+)$/m.exec(output)?.[1];
     if (!message) console.error(`Step ${step} on ${ip}:`, output.slice(-1000));
     throw problem(message ?? 'The server gave an unexpected answer');
+  };
+}
+
+/**
+ * Tells whether a server can get new websites. When the last client is gone, Nginx can have no open port at all,
+ * which looks the same from outside as a broken server. Then Nginx itself is asked, over SSH.
+ */
+export function createProbe({ privateKey, targets, run, connects = canConnect }) {
+  const remote = createRemote({ privateKey, run });
+  return async (ip, name) => {
+    if (await connects(ip)) return true;
+    if (!targets[name]) return false;
+    try {
+      await remote('web', [], ip, targets[name], 20_000);
+      return true;
+    } catch (error) {
+      console.error(`${name} does not answer website requests:`, error.message);
+      return false;
+    }
   };
 }
 

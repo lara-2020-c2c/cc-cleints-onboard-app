@@ -42,8 +42,9 @@ for item in s['clients']:
     if not re.fullmatch(r'[6-9]\d{9}', item['mobile']) or not item['admin'] or re.search(r'[,;=|"\'`$\\<>#\x00-\x1f]', item['admin']):
         stop('The client name or mobile number is not valid')
 
-lock = open('/run/lock/cc-onboard.lock', 'w')
-fcntl.flock(lock, fcntl.LOCK_EX)
+if step != 'web':  # Only a quick look, so it does not wait for other work.
+    lock = open('/run/lock/cc-onboard.lock', 'w')
+    fcntl.flock(lock, fcntl.LOCK_EX)
 
 
 def available(host):
@@ -119,6 +120,17 @@ def nginx_accepts():
 def reload_nginx():
     if run('systemctl', 'reload', 'nginx').returncode:
         stop('Nginx could not be reloaded')
+
+
+def web():
+    """Only reads. Is Nginx fine, and closed only because there is no website left?"""
+    if run('systemctl', 'is-active', '--quiet', 'nginx').returncode:
+        stop('Nginx is not running')
+    settings = run('nginx', '-T')
+    if settings.returncode:
+        stop('Nginx has a problem in its settings')
+    if re.search(r'^[^#\n]*\blisten\s', settings.stdout, re.M):
+        stop('Nginx has websites but does not answer')
 
 
 def check():
@@ -626,5 +638,5 @@ def offline():
             failed(client, 'Its SSL certificate could not be deleted')
 
 
-{'check': check, 'nginx': nginx, 'ssl': ssl, 'https': https, 'clients': clients, 'look': look, 'offline': offline}[step]()
+{'web': web, 'check': check, 'nginx': nginx, 'ssl': ssl, 'https': https, 'clients': clients, 'look': look, 'offline': offline}[step]()
 print('DONE')

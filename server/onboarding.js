@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import http from 'node:http';
 import tls from 'node:tls';
 import { targets } from './targets.js';
 
@@ -49,9 +50,9 @@ function normalizeSubdomain(value, mainDomain) {
 }
 
 /** Asks for a secure connection, because a stuck web server can still accept plain ones. */
-export function canConnect(ip) {
+function answersHttps(ip, port) {
   return new Promise((resolve) => {
-    const socket = tls.connect({ host: ip, port: 443, rejectUnauthorized: false });
+    const socket = tls.connect({ host: ip, port, rejectUnauthorized: false });
     const done = (result) => {
       socket.destroy();
       resolve(result);
@@ -61,6 +62,23 @@ export function canConnect(ip) {
     // Refusing the secure connection is an answer too, for example when no website has a certificate yet.
     socket.once('error', (error) => done(String(error.code).startsWith('ERR_SSL')));
   });
+}
+
+/** Waits for a real answer, for the same reason. Which answer does not matter. */
+function answersHttp(ip, port) {
+  return new Promise((resolve) => {
+    const request = http.get({ host: ip, port, agent: false, timeout: 5000 }, (response) => {
+      response.destroy();
+      resolve(true);
+    });
+    request.on('timeout', () => request.destroy(new Error('no answer')));
+    request.on('error', () => resolve(false));
+  });
+}
+
+/** Without any client website, a server has no certificate and Nginx does not open the HTTPS port. */
+export async function canConnect(ip, { https = 443, http: plain = 80 } = {}) {
+  return (await Promise.all([answersHttps(ip, https), answersHttp(ip, plain)])).includes(true);
 }
 
 function normalizeRow(row, defaults) {
@@ -133,7 +151,7 @@ export async function checkRows(input, { inventory, billingRows, saved, probe, c
   const wanted = [...new Set(rows.map((row) => row.server))].filter((name) => servers.has(name));
   const reachable = new Map(await Promise.all(wanted.map(async (name) => {
     const ip = servers.get(name).ips[0];
-    return [name, Boolean(ip) && (await probe(ip))];
+    return [name, Boolean(ip) && (await probe(ip, name))];
   })));
 
 
@@ -238,7 +256,7 @@ export function createOnboarding({ overview, store, certificates, probe = canCon
     if (!domains.length && rows.some((row) => !row.mainDomain)) reject('Choose at least one main domain.');
     if (!servers.length && rows.some((row) => !row.server)) reject('Choose at least one server that has our SSH key and is set up for Create.');
 
-    const answers = await Promise.all(servers.map((item) => item.state === 'running' && Boolean(item.ips[0]) && probe(item.ips[0])));
+    const answers = await Promise.all(servers.map((item) => item.state === 'running' && Boolean(item.ips[0]) && probe(item.ips[0], item.name.toLowerCase())));
     const working = servers.filter((item, index) => answers[index]);
     const silent = servers.filter((item, index) => !answers[index]).map((item) => item.name);
     if (servers.length && !working.length) reject(`${silent.join(', ')} ${silent.length === 1 ? 'is' : 'are'} not answering website requests. Choose another server.`);
