@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AppWindow, ArrowLeft, Globe, History, KeyRound, ListChecks, LogOut, Menu, RefreshCw, Server, UserPlus, Users as UsersIcon } from 'lucide-react';
+import { AppWindow, ArrowLeft, Globe, History, KeyRound, ListChecks, LogOut, Menu, RefreshCw, Rocket, Server, UserPlus, Users as UsersIcon } from 'lucide-react';
 import AuditLog from './AuditLog.jsx';
+import Deployments from './Deployments.jsx';
 import DomainDetails from './DomainDetails.jsx';
 import Onboarding from './Onboarding.jsx';
 import SavedClients, { useSavedClients } from './SavedClients.jsx';
@@ -15,6 +16,7 @@ const PAGES = [
   { group: 'Workspace', id: 'sites', label: 'Websites', icon: AppWindow, permission: 'view', text: 'Client websites found in DNS' },
   { group: 'Workspace', id: 'onboarding', label: 'Add clients', icon: UserPlus, permission: 'view', text: 'Upload new clients from Excel and create their websites' },
   { group: 'Workspace', id: 'saved', label: 'Saved clients', icon: ListChecks, permission: 'view', text: 'All clients that were saved here, from every upload' },
+  { group: 'Workspace', id: 'deployments', label: 'Deployments', icon: Rocket, permission: 'view' },
   { group: 'Administration', id: 'users', label: 'Users', icon: UsersIcon, permission: 'users.manage' },
   { group: 'Administration', id: 'audit', label: 'Audit log', icon: History, permission: 'view' },
 ];
@@ -160,6 +162,7 @@ function Dashboard({ user, onSignedOut, onUserChanged }) {
           <ErrorBox>{error}</ErrorBox>
           {page === 'users' && <Users api={api} me={user} onOwnChange={onUserChanged} />}
           {page === 'audit' && <AuditLog api={api} />}
+          {page === 'deployments' && <Deployments api={api} canRun={can('deployments.run')} view={openDomain} onOpen={(view) => openPage(view ? `deployments/${view}` : 'deployments')} />}
           <div hidden={!LIVE_PAGES.includes(page)}>
             <PageHeader title={domain || current.label} description={domain ? 'Name servers and DNS records, read live from Hostinger' : current.text}>
               {domain && <button type="button" onClick={() => openPage('domains')}><ArrowLeft size={16} aria-hidden="true" />All main domains</button>}

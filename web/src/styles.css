@@ -196,3 +196,39 @@ summary { cursor: pointer; }
 .row-actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
 /* Wide enough for a whole domain or server name. */
 fieldset td select { min-width: 235px; }
+
+/* Deployments */
+.crumbs { display: flex; align-items: center; gap: 6px; margin-bottom: 14px; font-size: 13px; color: var(--muted); }
+.jobs { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 24px; align-items: start; }
+.job-menu { display: grid; gap: 2px; margin-bottom: 16px; }
+.job-menu button, .history button { justify-content: flex-start; width: 100%; border: 0; border-radius: 8px; background: none; font-weight: 500; text-align: left; }
+.job-menu button[aria-current], .history button[aria-current] { background: var(--accent-soft); color: var(--accent-text); }
+.history-title { padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.history { list-style: none; max-height: 60vh; overflow-y: auto; margin: 0; padding: 6px; }
+.history button { gap: 10px; padding: 8px 10px; }
+.history small { display: block; color: var(--muted); font-weight: 400; }
+.ball { flex: none; display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); }
+.ball.success { background: #1d9a50; }
+.ball.failed { background: #d92d20; }
+.ball.stopped { background: #c27803; }
+.ball.running { background: var(--accent); animation: pulse 1.2s ease-in-out infinite alternate; }
+.ball.queued, .ball.skipped { background: none; border: 2px solid var(--muted); }
+@keyframes pulse { to { opacity: .3; } }
+.build-title { display: inline-flex; align-items: center; gap: 10px; }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 20px; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.parameters { display: grid; gap: 16px; max-width: 760px; }
+.stage-view th[scope="row"] { background: none; color: inherit; font-weight: 400; }
+.stage-view th[scope="row"] .muted { display: block; margin-left: 20px; font-family: Consolas, ui-monospace, monospace; }
+.stage-view tr.selected { background: var(--accent-soft); }
+.stage-view .stage { min-width: 92px; border-left: 3px solid var(--surface); text-align: center; font-variant-numeric: tabular-nums; }
+.stage span { display: block; font-size: 11px; }
+.stage.success { background: var(--good-bg); color: var(--good); }
+.stage.running { background: var(--accent-soft); color: var(--accent-text); }
+.stage.failed { background: var(--bad-bg); color: var(--bad); }
+.stage.stopped { background: var(--warn-bg); color: var(--warn); }
+.console { height: 460px; overflow: auto; margin: 0; padding: 16px; border-radius: 10px; background: #14161f; color: #dfe3ee; font: 12.5px/1.55 Consolas, ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.notice .host-list { margin: 8px 0; }
+.notice .check { margin-top: 8px; }
+@media (max-width: 1100px) { .jobs { grid-template-columns: minmax(0, 1fr); } .history { max-height: 200px; } }

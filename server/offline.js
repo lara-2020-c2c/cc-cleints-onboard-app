@@ -15,7 +15,7 @@ const plainValue = (value) => value.trim().toLowerCase().replace(/\.$/, '');
 const stillOpens = (host, ip) => openSite(host, ip, '/api/health').then((status) => status === 200, () => false);
 
 /** Takes the websites of clients offline. Their data stays in the client app, so they can be brought back. */
-export function createOffline({ onboarding, overview, hostinger, audit, targets, privateKey, run, siteOpens = stillOpens }) {
+export function createOffline({ onboarding, overview, hostinger, audit, targets, privateKey, run, siteOpens = stillOpens, isDeploying = () => false }) {
   const remote = createRemote({ privateKey, run });
 
   const recordsOf = async (item, zones) => {
@@ -142,6 +142,7 @@ export function createOffline({ onboarding, overview, hostinger, audit, targets,
       const { items, skipped } = await onboarding.beginRemoval(ids, (item) => {
         if (!targets[item.server]) return `${item.server ?? 'Its server'} is not set up for this app.`;
         if (targets[item.server].keep?.includes(item.host)) return `${item.host} must stay online.`;
+        if (isDeploying(item.server)) return `${item.server} is being updated. Wait until that is finished.`;
         const server = serverOf(item.server);
         return server?.state === 'running' && server.ips[0] ? null : `${item.server} is not running.`;
       }, sites, user);

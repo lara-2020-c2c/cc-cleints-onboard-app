@@ -48,8 +48,8 @@ export async function openTunnel(settings, target) {
   });
 }
 
-/** Runs one command with the given input and returns everything it printed. */
-export async function runOnServer(settings, command, input, timeoutMs = 5 * 60 * 1000) {
+/** Runs one command with the given input and returns everything it printed. onOutput gets its normal output as it comes in, and returns true when it has seen enough. */
+export async function runOnServer(settings, command, input, timeoutMs = 5 * 60 * 1000, onOutput = null) {
   const client = await connect(settings);
   let timer;
   try {
@@ -61,6 +61,7 @@ export async function runOnServer(settings, command, input, timeoutMs = 5 * 60 *
         let output = '';
         const collect = (chunk) => { output = (output + chunk).slice(-MAX_OUTPUT); };
         stream.on('data', collect);
+        if (onOutput) stream.on('data', (chunk) => { if (onOutput(chunk)) resolve(output); });
         stream.stderr.on('data', collect);
         stream.on('close', () => resolve(output));
         return stream.end(input);

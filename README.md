@@ -1,6 +1,6 @@
 # Client onboarding app
 
-Shows the live state of all servers, main domains and client websites. It can also check and save a list of new clients from Excel. An admin can then create each saved client on its server.
+Shows the live state of all servers, main domains and client websites. It can also check and save a list of new clients from Excel. An admin can then create each saved client on its server, and deploy new versions of the client app.
 
 ## Where the data comes from
 
@@ -33,7 +33,7 @@ For development: `npm install`, then `npm run dev:server` and `npm run dev:web` 
 The app runs at https://onboard.closedcircuit.dev on the closedcircuit.in server, in Docker, from `/opt/cc-onboard`. Nginx sits in front with `deploy/nginx.conf`. The app itself only listens on the server's own address 127.0.0.1:4000.
 
 - `.env` there has `COOKIE_SECURE=true`. It holds the key to all client servers, so only root can read it.
-- To update: copy the new version to `/opt/cc-onboard` (not `.env`) and run `docker compose up -d --build` there, while no clients are being created or taken offline.
+- To update: copy the new version to `/opt/cc-onboard` (not `.env`) and run `docker compose up -d --build` there, while no clients are being created or taken offline. A running deployment is not interrupted; the app follows it again afterwards.
 - Users, saved clients and the audit log are in the Docker volume `cc-onboard_onboarding_data`. `docker compose down -v` would delete them.
 - Work with one copy only. A copy on another computer has its own saved clients and does not see changes made here.
 
@@ -44,7 +44,9 @@ The app runs at https://onboard.closedcircuit.dev on the closedcircuit.in server
 | See servers, domains, websites and the audit log | Yes | Yes |
 | Upload, check and save new clients | Yes | Yes |
 | Create saved clients on the server | Yes | No |
+| Change the vertical name of saved clients | Yes | No |
 | Remove clients from the saved list, take websites offline | Yes | No |
+| Deploy the client app | Yes | No |
 | Add users, change roles, reset passwords, turn accounts off | Yes | No |
 
 - A user must replace the password an admin gave them at the first sign-in.
@@ -52,15 +54,15 @@ The app runs at https://onboard.closedcircuit.dev on the closedcircuit.in server
 - A sign-in lasts 8 hours.
 - If no admin can sign in, run `docker exec cc_onboard_app node server/reset-password.js <username>`. It prints a temporary password.
 
-Users, roles, permissions, sessions and the audit log are tables in one SQLite file (`app.db`), kept in the `onboarding_data` Docker volume. Back up that volume. Passwords are stored only as scrypt hashes.
+Users, roles, permissions, sessions, saved clients and the audit log are tables in one SQLite file (`app.db`), kept in the `onboarding_data` Docker volume. Back up that volume. Passwords are stored only as scrypt hashes.
 
 ## Audit log
 
-Everyone who is signed in can read it. It records sign-ins (also failed ones), client checks, saves, creations and removals, user and password changes, data refreshes, SSL checks, and attempts to do something a role does not allow. Opening a page is not recorded. The app cannot change or delete entries, but someone with access to the server's files could.
+Everyone who is signed in can read it. It records sign-ins (also failed ones), client checks, saves, creations and removals, deployments, user and password changes, data refreshes, SSL checks, and attempts to do something a role does not allow. Opening a page is not recorded. The app cannot change or delete entries, but someone with access to the server's files could.
 
 ## Adding clients from Excel
 
-1. Open **Add clients**, download the template and fill in the client name, WhatsApp number and subdomain name (at most 2,000 rows). A file may also have the columns `Main domain` and `Server`; rows that fill them in keep their place.
+1. Open **Add clients**, download the template and fill in the client name, WhatsApp number and subdomain name (at most 2,000 rows). The vertical name, the salesperson who brought the client, is optional. A file may also have the columns `Main domain` and `Server`; rows that fill them in keep their place.
 2. Upload it, choose one or more servers and main domains, and press **Split the clients**. Only servers in `server/targets.js` can be chosen.
 3. Fix any marked rows. If a subdomain name is taken, type a new one or pick a suggested free name.
 4. Press **Save clients**. The DNS of those main domains is read again first, in case a name was taken in the meantime. Rows with problems stay on the page.
@@ -73,7 +75,11 @@ A name counts as taken if it has any DNS record, is on the saved list, appears t
 
 **Saved clients** can be filtered by the day they were saved or created. **Download Excel** and **Download CSV** give exactly the clients that the filters show, also those further down the page. Bringing a client back online does not change its created date. Clients made before this app have no created date.
 
-The list is kept in the `onboarding_data` Docker volume. Offered are the servers whose Hostinger name ends in `.clients` and those listed in `server/targets.js`. They must be answering on port 443.
+The vertical name is only for tracking here; the client app does not get it. An admin can change it under **Saved clients**, for one client or with **Set vertical name** for all clients that the filters show.
+
+The list is the table `saved_clients` in `app.db`. Earlier versions kept it in `onboarding.json`. The first start of this version moves that file into the table and renames it to `onboarding.json.moved-to-database`, which stays as a backup. To go back to an earlier version, that version needs the file under its old name, and it does not see clients saved since.
+
+Offered are the servers whose Hostinger name ends in `.clients` and those listed in `server/targets.js`. They must be answering on port 443.
 
 ## Creating a client
 
@@ -135,6 +141,30 @@ The path to Node in `server/targets.js` contains its version. Change it there af
 `closedcircuit.in` has a test copy of the client app in `/var/www/cc-client-test`, run by the `cc-client-test` service with its own database. It sends no messages and does not use live billing. Read its login codes on the server with `journalctl -u cc-client-test -n 50`.
 
 The domain `closedcircuit.in` itself is not in this Hostinger account, so use another main domain for tests.
+
+## Deploying the client app
+
+An admin opens **Deployments**, presses **Build with parameters**, chooses the branch, the version and the servers, and types DEPLOY. Nothing is deployed by itself when code is pushed. Servers are updated one after the other; after a failure, the remaining ones keep their version.
+
+| Stage | What happens on the server |
+|---|---|
+| Check | The client app answers, there is enough memory and disk space, and no file was changed by hand |
+| Download | The chosen version is read from GitHub into a separate folder |
+| Build | `npm ci` and `npm run build` for the backend and the frontend, with low priority. Clients stay online |
+| Backup | The database and the `.env` are saved in `/var/backups/cc-deploy`. The last 10 backups are kept |
+| Switch | The new folder takes the place of the live one, with the `.env` files and uploads, and the client app restarts |
+| Verify | Every client that answered before must answer again and stay up, and up to five websites must show the new version |
+
+If Switch or Verify fails, the previous folder is put back and the client app restarts again. **The database is not changed back**, because clients may have added data since. If the new version changed the database in a way the old one cannot use, restore the backup by hand.
+
+**Stop** works until the backup is made. A switch is always finished or put back.
+
+- **Which branches:** `branches` in `server/targets.js`. Live servers only accept `production_deployment`; the test server accepts any branch.
+- **Database scripts:** the client app changes most of its database when it starts, but does not run the files in `backend/src/migrations`. If a version has files there that the server does not have, the page lists them and an admin must confirm them. The app never runs them. A missing column does not stop the client app from starting, so **Verify does not notice it**.
+- **Access to GitHub:** each server uses its own SSH key, so the app has no GitHub password. The branches are read through the server in `readFrom`, in a temporary folder.
+- **Lost connection:** the update runs on the server by itself. The app follows its log in `/var/lib/cc-deploy/runs`, also after a restart of the app.
+- **At the same time:** one deployment at a time. Creating clients and taking them offline are refused on a server that is being updated, and the other way round.
+- `b2c.clients` cannot be updated here until its client app is repaired.
 
 ## SSH key
 

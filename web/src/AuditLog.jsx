@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { ErrorBox, PageHeader, Pill } from './ui.jsx';
 
-const AREAS = { signin: 'Sign-in', clients: 'Clients', users: 'Users', servers: 'Servers and SSL' };
+const AREAS = { signin: 'Sign-in', clients: 'Clients', users: 'Users', servers: 'Servers and SSL', deployments: 'Deployments' };
 const ACTIONS = {
   'signin.success': ['Signed in', 'good'],
   'signin.failed': ['Sign-in failed', 'bad'],
@@ -11,6 +11,7 @@ const ACTIONS = {
   'clients.checked': ['Clients checked', ''],
   'clients.saved': ['Clients saved', 'good'],
   'clients.not_saved': ['Clients not saved', 'warn'],
+  'clients.vertical_changed': ['Vertical name changed', 'info'],
   'clients.split': ['Clients split', ''],
   'clients.create_stopped': ['Creating stopped', 'warn'],
   'clients.create_started': ['Creating started', 'info'],
@@ -24,6 +25,11 @@ const ACTIONS = {
   'users.changed': ['User changed', 'info'],
   'users.password_reset': ['Password reset', 'warn'],
   'users.password_changed': ['Password changed', 'info'],
+  'deployments.started': ['Deployment started', 'info'],
+  'deployments.done': ['Deployed', 'good'],
+  'deployments.failed': ['Deployment failed', 'bad'],
+  'deployments.stop_asked': ['Stop deployment', 'warn'],
+  'deployments.stopped': ['Deployment stopped', 'warn'],
   'servers.refreshed': ['Data refreshed', ''],
   'servers.ssl_checked': ['SSL checked', ''],
 };

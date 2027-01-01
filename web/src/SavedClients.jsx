@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { csvText, dayOf, excelCells, excelColumns, isBetween, reportName, saveFile } from './report.js';
-import { Pill, jsonOptions } from './ui.jsx';
+import { Field, PanelForm, Pill, SidePanel, jsonOptions } from './ui.jsx';
 
 const PAGE = 100;
 const CREATING = ['queued', 'creating', 'prepared'];
@@ -83,7 +83,14 @@ export function useSavedClients(api, onFinished) {
     });
   }
 
-  return { info, busy, message, running, creating, setMessage, work, reload, create, stop, takeOffline, remove };
+  /** Called by the panel, which shows the error when it fails. */
+  async function setVertical(items, verticalName) {
+    const { changed } = await api('/api/onboarding/vertical', jsonOptions('PATCH', { ids: items.map((item) => item.id), verticalName }));
+    setMessage({ text: changed ? `Vertical name changed for ${plural(changed)}.` : 'Nothing was changed.' });
+    await reload();
+  }
+
+  return { info, busy, message, running, creating, setMessage, work, reload, create, stop, takeOffline, remove, setVertical };
 }
 
 export function Messages({ busy, message }) {
@@ -110,10 +117,28 @@ function Status({ item, steps, offlineSteps }) {
   return <Pill>Waiting</Pill>;
 }
 
+/** Changes the vertical name of one client or of all clients that the filters show. */
+function VerticalPanel({ items, names, onSave, onClose }) {
+  const replaced = items.filter((item) => item.verticalName).length;
+  return (
+    <SidePanel title="Vertical name" onClose={onClose}>
+      <PanelForm submitLabel="Save" onClose={onClose} onSubmit={async (values) => { await onSave(items, values.verticalName); onClose(); }}>
+        <p>{items.length === 1 ? items[0].host : `For the ${plural(items.length)} shown in the list.`}</p>
+        {items.length > 1 && replaced > 0 && <div className="notice">{plural(replaced)} already {replaced === 1 ? 'has' : 'have'} a vertical name, which is replaced.</div>}
+        <Field label="Vertical name" hint="The salesperson who brought the client. Leave it empty to remove the name.">
+          <input name="verticalName" list="vertical-names" maxLength={100} autoComplete="off" autoFocus defaultValue={items.length === 1 ? items[0].verticalName ?? '' : ''} />
+        </Field>
+        <datalist id="vertical-names">{names.map((name) => <option key={name} value={name} />)}</datalist>
+      </PanelForm>
+    </SidePanel>
+  );
+}
+
 /** The table with its progress line and the button that creates everything in it. */
 export function ClientTable({ clients, items, can, children }) {
-  const { info, busy, running, creating, create, stop, takeOffline, work, remove } = clients;
+  const { info, busy, running, creating, create, stop, takeOffline, work, remove, setVertical } = clients;
   const [limit, setLimit] = useState(PAGE);
+  const [editing, setEditing] = useState(null);
   const ready = new Set(info.servers.filter((item) => item.canCreate).map((item) => item.name));
   const isOpen = (item) => ['waiting', 'failed'].includes(item.status);
   // Nothing of these clients is left, or nothing was changed yet.
@@ -128,6 +153,7 @@ export function ClientTable({ clients, items, can, children }) {
         {children}
         <span className="muted">{counts.map(([label, count]) => `${label}: ${count}`).join(' · ')}</span>
         <div className="push row-actions">
+          {can('clients.edit') && items.length > 0 && <button type="button" onClick={() => setEditing(items)}>Set vertical name</button>}
           {can('clients.create') && creating && <button type="button" onClick={stop} disabled={Boolean(busy)}>Stop creating</button>}
           {can('clients.create') && creatable.length > 0 && (
             <button type="button" className="primary" disabled={locked} onClick={() => create(creatable)}>Create {plural(creatable.length)}</button>
@@ -136,11 +162,15 @@ export function ClientTable({ clients, items, can, children }) {
       </div>
       <div className="table-wrap">
         <table>
-          <thead><tr><th>Client</th><th>Website</th><th>Server</th><th>Status</th><th>Saved</th><th>Created</th><th aria-label="Actions" /></tr></thead>
+          <thead><tr><th>Client</th><th>Vertical name</th><th>Website</th><th>Server</th><th>Status</th><th>Saved</th><th>Created</th><th aria-label="Actions" /></tr></thead>
           <tbody>
             {items.slice(0, limit).map((item) => (
               <tr key={item.id}>
                 <td>{item.clientName || <span className="muted">Not known</span>}<div className="muted">{item.mobile}</div></td>
+                <td>
+                  {item.verticalName || <span className="muted">—</span>}
+                  {can('clients.edit') && <div><button type="button" className="link" aria-label={`Change the vertical name of ${item.host}`} onClick={() => setEditing([item])}>{item.verticalName ? 'Change' : 'Add'}</button></div>}
+                </td>
                 <td>{item.status === 'created' ? <a href={`https://${item.host}`} target="_blank" rel="noreferrer">{item.host}</a> : item.host}</td>
                 <td>{item.server}</td>
                 <td><Status item={item} steps={info.steps} offlineSteps={info.offlineSteps} /></td>
@@ -169,9 +199,13 @@ export function ClientTable({ clients, items, can, children }) {
         {!items.length && <p className="empty">No clients match.</p>}
       </div>
       {items.length > limit && <div className="card-foot"><button type="button" onClick={() => setLimit(limit + PAGE)}>Show {Math.min(PAGE, items.length - limit)} more of {items.length}</button></div>}
+      {editing && <VerticalPanel items={editing} names={verticalsOf(info.saved)} onSave={setVertical} onClose={() => setEditing(null)} />}
     </section>
   );
 }
+
+const optionsOf = (items, key) => [...new Set(items.map((item) => item[key]).filter(Boolean))].sort();
+const verticalsOf = (items) => optionsOf(items, 'verticalName');
 
 const statusLabel = (item) => STATUSES[statusOf(item)] ?? item.status;
 
@@ -187,7 +221,8 @@ async function download(items, days, extension) {
 
 const ANY_DAY = { from: '', to: '' };
 
-const optionsOf = (items, key) => [...new Set(items.map((item) => item[key]))].sort();
+// A value that no name can have, because names are trimmed.
+const NO_VERTICAL = ' ';
 
 export default function SavedClients({ clients, can }) {
   const { info, busy, message, work } = clients;
@@ -196,13 +231,15 @@ export default function SavedClients({ clients, can }) {
   const [status, setStatus] = useState('');
   const [server, setServer] = useState('');
   const [mainDomain, setMainDomain] = useState('');
+  const [vertical, setVerticalFilter] = useState('');
   if (!info) return <Messages busy={busy || (message ? '' : 'Loading…')} message={message} />;
 
   const text = search.trim().toLowerCase();
-  const shown = info.saved.filter((item) => (!text || `${item.clientName} ${item.mobile} ${item.host}`.toLowerCase().includes(text))
+  const shown = info.saved.filter((item) => (!text || `${item.clientName} ${item.verticalName ?? ''} ${item.mobile} ${item.host}`.toLowerCase().includes(text))
     && (!status || statusOf(item) === status)
     && (!server || item.server === server)
     && (!mainDomain || item.mainDomain === mainDomain)
+    && (!vertical || (item.verticalName ?? NO_VERTICAL) === vertical)
     && isBetween(item[days.dateKey], days.from, days.to)).reverse();
   const today = dayOf(Date.now());
   const wrongOrder = days.from && days.to && days.from > days.to;
@@ -212,7 +249,7 @@ export default function SavedClients({ clients, can }) {
       <Messages busy={busy} message={message} />
       {info.saved.length ? (
         <ClientTable clients={clients} items={shown} can={can}>
-          <input type="search" aria-label="Search saved clients" placeholder="Search name, number or website" value={search} onChange={(event) => setSearch(event.target.value)} />
+          <input type="search" aria-label="Search saved clients" placeholder="Search name, vertical, number or website" value={search} onChange={(event) => setSearch(event.target.value)} />
           <select aria-label="Status" value={status} onChange={(event) => setStatus(event.target.value)}>
             <option value="">Any status</option>
             {Object.entries(STATUSES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -224,6 +261,11 @@ export default function SavedClients({ clients, can }) {
           <select aria-label="Main domain" value={mainDomain} onChange={(event) => setMainDomain(event.target.value)}>
             <option value="">All main domains</option>
             {optionsOf(info.saved, 'mainDomain').map((name) => <option key={name}>{name}</option>)}
+          </select>
+          <select aria-label="Vertical name" value={vertical} onChange={(event) => setVerticalFilter(event.target.value)}>
+            <option value="">All verticals</option>
+            <option value={NO_VERTICAL}>No vertical name</option>
+            {verticalsOf(info.saved).map((name) => <option key={name}>{name}</option>)}
           </select>
           <div className="date-row">
             <select aria-label="Date to filter by" value={days.dateKey} onChange={(event) => setDays({ ...days, dateKey: event.target.value })}>

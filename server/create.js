@@ -48,7 +48,7 @@ async function checkSite(host, ip) {
 }
 
 export function createCreator({
-  onboarding, overview, hostinger, audit, targets, privateKey, certificates,
+  onboarding, overview, hostinger, audit, targets, privateKey, certificates, isDeploying = () => false,
   run, dnsReady = waitForDns, siteReady = checkSite, sleep = wait,
 }) {
   const remote = createRemote({ privateKey, run });
@@ -177,6 +177,7 @@ export function createCreator({
       }
       const { items, skipped } = await onboarding.begin(ids, (item) => {
         if (!canCreateOn(targets[item.server])) return `Creating clients is not set up for ${item.server} yet.`;
+        if (isDeploying(item.server)) return `${item.server} is being updated. Wait until that is finished.`;
         const unknown = whyNotCreatable(item);
         if (unknown) return unknown;
         const server = serverOf(item.server);
