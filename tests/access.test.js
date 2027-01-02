@@ -22,6 +22,7 @@ async function start(t) {
     overview: async () => ({ saved: [] }),
     check: async (body) => ({ rows: body.rows.map(() => ({ errors: {} })) }),
     confirm: async () => ({ saved: true, count: 1, hosts: ['abc.example.com'] }),
+    setDetail: async ({ field, value }) => ({ field, value, changed: [{ host: 'abc.example.com', verticalName: null, receivedDate: '2027-01-05' }] }),
     remove: async (id) => (id === 'known' ? { host: 'abc.example.com' } : undefined),
   };
   const server = createApp({ auth, users, audit, overview, onboarding }).listen(0, '127.0.0.1');
@@ -115,12 +116,18 @@ describe('users, roles and audit log', { concurrency: 4 }, () => {
     assert.equal((await member('DELETE', '/onboarding/known')).status, 403);
     assert.equal((await member('POST', '/onboarding/create', { ids: ['known'] })).status, 403);
     assert.equal((await member('POST', '/onboarding/stop')).status, 403);
+    assert.equal((await member('PATCH', '/onboarding/details', { ids: ['known'], field: 'verticalName', value: 'Ravi' })).status, 403);
     assert.equal((await member('POST', '/onboarding/offline', { ids: ['known'] })).status, 403);
     assert.equal((await member('GET', '/users')).status, 403);
     assert.equal((await member('POST', '/users', { ...MEMBER, username: 'friend', role: 'admin' })).status, 403);
     assert.equal((await member('PATCH', `/users/${memberId}`, { role: 'admin' })).status, 403);
     assert.equal((await member('POST', `/users/${memberId}/password`, { password: 'another-long-phrase' })).status, 403);
     assert.equal((await admin('DELETE', '/onboarding/known')).status, 200);
+    assert.deepEqual((await admin('PATCH', '/onboarding/details', { ids: ['known'], field: 'verticalName', value: 'Ravi' })).body, { changed: 1 });
+    await admin('PATCH', '/onboarding/details', { ids: ['known'], field: 'receivedDate', value: null });
+    const { items } = (await admin('GET', '/audit?area=clients')).body;
+    assert.equal(items.find((item) => item.action === 'clients.vertical_changed').details, 'Vertical name changed from none to Ravi: abc.example.com');
+    assert.equal(items.find((item) => item.action === 'clients.received_date_changed').details, 'Received date changed from 05-01-2027 to none: abc.example.com');
   });
 
   test('role changes, turning off and password resets take effect at once', async (t) => {

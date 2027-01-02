@@ -5,6 +5,8 @@ export const dayOf = (value) => {
   const date = new Date(value);
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 };
+/** A stored day like 2027-01-31, shown as 31-01-2027. */
+export const showDay = (day) => (day ? day.split('-').reverse().join('-') : '');
 const timeOf = (value) => `${dayOf(value)} ${pad(new Date(value).getHours())}:${pad(new Date(value).getMinutes())}`;
 
 /** from and to are days and both are included. A client without this date only matches when no day is chosen. */
@@ -17,6 +19,9 @@ export function isBetween(value, from, to) {
 
 const COLUMNS = [
   { title: 'Client name', width: 28, value: (item) => item.clientName },
+  { title: 'Vertical name', width: 24, value: (item) => item.verticalName },
+  { title: 'ISE name', width: 24, value: (item) => item.iseName },
+  { title: 'Received date', width: 16, day: true, value: (item) => item.receivedDate },
   { title: 'WhatsApp number', width: 18, value: (item) => item.mobile },
   { title: 'Website', width: 40, value: (item) => item.host },
   { title: 'Main domain', width: 26, value: (item) => item.mainDomain },
@@ -31,9 +36,10 @@ const COLUMNS = [
 export const excelColumns = () => COLUMNS.map(({ width }) => ({ width }));
 export const excelCells = (items, statusLabel) => [
   COLUMNS.map(({ title }) => ({ value: title, type: String, fontWeight: 'bold' })),
-  ...items.map((item) => COLUMNS.map(({ date, value }) => {
+  ...items.map((item) => COLUMNS.map(({ date, day, value }) => {
     const found = value(item, statusLabel);
     if (!found) return null;
+    if (day) return { value: new Date(found), type: Date, format: 'dd-mm-yyyy' };
     if (!date) return { value: String(found), type: String };
     // Excel has no time zones, so it gets the user's own time.
     const time = new Date(found);
@@ -50,9 +56,9 @@ function csvCell(text) {
 /** Starts with a byte order mark, so Excel shows letters of every language correctly. */
 export const csvText = (items, statusLabel) => `\uFEFF${[
   COLUMNS.map(({ title }) => title),
-  ...items.map((item) => COLUMNS.map(({ date, value }) => {
+  ...items.map((item) => COLUMNS.map(({ date, day, value }) => {
     const found = value(item, statusLabel);
-    return csvCell(!found ? '' : date ? timeOf(found) : String(found));
+    return csvCell(!found ? '' : day ? showDay(found) : date ? timeOf(found) : String(found));
   })),
 ].map((cells) => `${cells.join(',')}\r\n`).join('')}`;
 

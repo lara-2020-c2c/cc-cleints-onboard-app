@@ -4,16 +4,16 @@ import { createCreator } from '../server/create.js';
 import { createHostingerClient } from '../server/hostinger.js';
 import { createOnboarding } from '../server/onboarding.js';
 import { targets } from '../server/targets.js';
+import { memoryStore } from './memory-store.js';
 
 const IP = '192.0.2.1';
 const saved = (fields) => ({ id: '1', clientName: 'Sample Admin', mobile: '9000000001', subdomain: 'sample', mainDomain: 'example.com', server: 'one', host: 'sample.example.com', status: 'waiting', savedAt: new Date().toISOString(), ...fields });
 const a = (name, content) => ({ name, type: 'A', records: [{ content }] });
 
 function setup({ items = [saved()], zone = [], run, left = 50, ...options } = {}) {
-  let list = items;
+  const store = memoryStore(items);
   const calls = [];
   const log = [];
-  const store = { list: () => list, save: async (next) => { list = next; } };
   const overview = { snapshot: async () => ({ inventory: { servers: [{ name: 'one', state: 'running', ips: [IP] }, { name: 'other', state: 'running', ips: [IP] }] }, billingRows: null }) };
   const onboarding = createOnboarding({ overview, store });
   const creator = createCreator({
@@ -37,7 +37,7 @@ function setup({ items = [saved()], zone = [], run, left = 50, ...options } = {}
     ...options,
   });
   const create = async (...ids) => (await creator.start(ids.length ? ids : ['1'], { id: 1 }))?.finished;
-  return { create, creator, onboarding, calls, log, zone, item: () => list[0], list: () => list };
+  return { create, creator, onboarding, calls, log, zone, item: () => store.list()[0], list: store.list };
 }
 
 test('a saved client goes through every step in order', async () => {
@@ -174,7 +174,7 @@ test('certificates are asked for no faster than one server is allowed to', async
 });
 
 test('work in the queue at a restart goes back to waiting', async () => {
-  const app = setup({ items: [saved({ status: 'queued' }), saved({ id: '2', status: 'prepared', step: 4, dnsStarted: true })] });
+  const app = setup({ items: [saved({ status: 'queued' }), saved({ id: '2', host: 'b.example.com', status: 'prepared', step: 4, dnsStarted: true })] });
   await app.onboarding.recover();
   assert.deepEqual(app.list().map((item) => item.status), ['waiting', 'failed']);
 });

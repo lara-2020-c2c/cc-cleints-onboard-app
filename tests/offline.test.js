@@ -4,6 +4,7 @@ import { createCreator } from '../server/create.js';
 import { createHostingerClient } from '../server/hostinger.js';
 import { createOffline } from '../server/offline.js';
 import { checkRows, createOnboarding } from '../server/onboarding.js';
+import { memoryStore } from './memory-store.js';
 
 const IP = '192.0.2.1';
 const a = (name, content = IP) => ({ name, type: 'A', records: [{ content }] });
@@ -13,12 +14,12 @@ const zoneOf = (items) => items.flatMap((item) => [a(item.subdomain), a(`www.${i
 const known = (host, found) => `KNOWN ${host}: ${Buffer.from(JSON.stringify(found)).toString('base64')}\nDONE\n`;
 
 function setup({ items = [client('sample')], sites = [], zone = zoneOf(items), run, siteOpens = async () => false } = {}) {
-  let list = items;
+  const store = memoryStore(items);
   const calls = [];
   const log = [];
   const overview = { snapshot: async () => ({ inventory: { servers: [{ name: 'one', state: 'running', ips: [IP] }, { name: 'closed', state: 'running', ips: [IP] }], sites }, billingRows: null }) };
   const targets = { one: { username: 'root', hostKey: 'x', keep: ['keep.example.com'] } };
-  const onboarding = createOnboarding({ overview, store: { list: () => list, save: async (next) => { list = next; } }, servers: targets });
+  const onboarding = createOnboarding({ overview, store, servers: targets });
   const shared = {
     onboarding,
     overview,
@@ -35,7 +36,7 @@ function setup({ items = [client('sample')], sites = [], zone = zoneOf(items), r
   const creator = createCreator({ ...shared, certificates: { usage: async () => ({ left: 0 }) }, dnsReady: async () => {}, siteReady: async () => {} });
   const take = async (...ids) => (await offline.start(ids.length ? ids : ['sample'], {}))?.finished;
   const takeSites = async (...hosts) => (await offline.start([], { username: 'boss' }, hosts))?.finished;
-  return { take, takeSites, offline, creator, onboarding, calls, log, zone, item: (id = 'sample') => list.find((entry) => entry.id === id), list: () => list };
+  return { take, takeSites, offline, creator, onboarding, calls, log, zone, item: (id = 'sample') => store.find(id), list: store.list };
 }
 
 test('the server comes first, then exactly the two DNS records, and nothing is restarted', async () => {

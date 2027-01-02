@@ -27,6 +27,7 @@ export const config = {
   hostingerToken: text('HOSTINGER_API_TOKEN'),
   sshPrivateKey,
   dbFile: text('DB_FILE') || 'data/app.db',
+  // Only read once, to move the saved clients of earlier versions into the database.
   dataFile: text('DATA_FILE') || 'data/onboarding.json',
   // null means "not connected": the dashboard says so instead of inventing a status.
   billingDb: billing.host && billing.user && billing.database ? billing : null,

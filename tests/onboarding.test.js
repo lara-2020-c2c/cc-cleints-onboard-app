@@ -8,8 +8,10 @@ import writeExcelFile from 'write-excel-file/universal-single-thread';
 import { checkRows, createOnboarding, splitRows } from '../server/onboarding.js';
 import { buildInventory } from '../server/inventory.js';
 import { createOverview } from '../server/overview.js';
+import { openDatabase } from '../server/db.js';
 import { createStore } from '../server/store.js';
 import { rowsFromSheet, templateCells, templateColumns } from '../web/src/sheet.js';
+import { memoryStore } from './memory-store.js';
 
 const inventory = buildInventory({
   vms: [
@@ -66,6 +68,10 @@ test('bad details and unusable servers are rejected', async () => {
   const errors = async (fields) => (await check([row(fields)])).rows[0].errors;
   assert.ok((await errors({ clientName: 'A;b=c' })).clientName);
   assert.ok((await errors({ mobile: '12345' })).mobile);
+  assert.match((await errors({ verticalName: 'x'.repeat(101) })).verticalName, /100 characters/);
+  assert.match((await errors({ iseName: 'x'.repeat(101) })).iseName, /100 characters/);
+  for (const receivedDate of ['30-02-2027', '2027-01-05', '01-13-2027', '05-01-27', 'soon']) assert.match((await errors({ receivedDate })).receivedDate, /dd-mm-yyyy/, receivedDate);
+  for (const receivedDate of ['', '29-02-2028', '5/1/2027']) assert.equal((await errors({ receivedDate })).receivedDate, undefined, receivedDate);
   assert.ok((await errors({ subdomain: 'two words' })).subdomain);
   assert.ok((await errors({ subdomain: 'admin' })).subdomain);
   assert.ok((await errors({ mainDomain: 'other.com' })).mainDomain);
@@ -121,7 +127,7 @@ test('splitting leaves out silent servers and counts clients that already wait f
   ];
   const onboarding = createOnboarding({
     overview: { snapshot: async () => ({ inventory, billingRows: null }) },
-    store: { list: () => stored },
+    store: memoryStore(stored),
     certificates: { usage: async (name) => ({ domain: name, left: 4 }) },
     probe,
     canCreate: (name) => name.endsWith('.clients'),
@@ -142,12 +148,15 @@ test('addresses that only differ in their dots are not both accepted', async () 
 });
 
 test('clients saved from one upload share a batch', async () => {
-  let list = [];
-  const onboarding = createOnboarding({ overview: { snapshot: async () => ({ inventory, billingRows: null }) }, probe, store: { list: () => list, save: async (next) => { list = next; } } });
-  const first = await onboarding.confirm({ rows: [row()] }, { username: 'asha' });
+  const store = memoryStore();
+  const onboarding = createOnboarding({ overview: { snapshot: async () => ({ inventory, billingRows: null }) }, probe, store });
+  const first = await onboarding.confirm({ rows: [row({ verticalName: ' Ravi  Kumar ', iseName: ' Meena  S ', receivedDate: '5/1/2027' })] }, { username: 'asha' });
   await onboarding.confirm({ rows: [row({ subdomain: 'second' })], batch: first.batch });
   await onboarding.confirm({ rows: [row({ subdomain: 'third' })], batch: 'made-up' });
+  const list = store.list();
   assert.equal(list[0].savedBy, 'asha');
+  assert.deepEqual(list.map((item) => item.verticalName), ['Ravi Kumar', null, null]);
+  assert.deepEqual(list.map((item) => [item.iseName, item.receivedDate]), [['Meena S', '2027-01-05'], [null, null], [null, null]]);
   assert.equal(list[1].batch, list[0].batch);
   assert.notEqual(list[2].batch, list[0].batch);
   assert.notEqual(list[2].batch, 'made-up');
@@ -155,17 +164,18 @@ test('clients saved from one upload share a batch', async () => {
 
 test('saving re-reads Hostinger, survives a restart and cannot double-book a name', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'onboard-'));
-  t.after(() => rmSync(folder, { recursive: true }));
-  const file = join(folder, 'list.json');
+  const file = join(folder, 'app.db');
+  const [db, again] = [openDatabase(file), openDatabase(file)];
+  t.after(() => { db.close(); again.close(); rmSync(folder, { recursive: true }); });
   const forced = [];
   const overview = { snapshot: async (options) => { forced.push(options.freshDomains); return { inventory, billingRows: null }; } };
-  const onboarding = createOnboarding({ overview, store: createStore(file), probe });
+  const onboarding = createOnboarding({ overview, store: createStore(db), probe });
 
   const results = await Promise.all([onboarding.confirm({ rows: [row()] }), onboarding.confirm({ rows: [row()] })]);
   assert.deepEqual(results.map((result) => result.saved), [true, false]);
   assert.deepEqual(forced, [['example.com'], ['example.com']]);
 
-  const reopened = createStore(file).list();
+  const reopened = createStore(again).list();
   assert.equal(reopened.length, 1);
   assert.equal((await onboarding.remove(reopened[0].id)).host, 'fresh.example.com');
   assert.equal(await onboarding.remove('unknown'), undefined);
@@ -189,7 +199,7 @@ test('a name taken in Hostinger after the first read is caught when saving', asy
       readZone: async () => records,
     },
   });
-  const onboarding = createOnboarding({ overview, probe, store: { list: () => [], save: async () => assert.fail('must not save') } });
+  const onboarding = createOnboarding({ overview, probe, store: { ...memoryStore(), add: () => assert.fail('must not save') } });
   assert.equal((await onboarding.check({ rows: [row()] })).ready, true);
   records = [{ name: 'fresh', type: 'A', records: [{ content: '192.0.2.1' }] }];
   const result = await onboarding.confirm({ rows: [row()] });
@@ -201,16 +211,21 @@ test('a name taken in Hostinger after the first read is caught when saving', asy
 test('a real Excel file is read by its headings, and the template has the right ones', async () => {
   const text = (value) => ({ value, type: String });
   const cells = [
-    ['Sub Domain', 'Client Name', 'WhatsApp Number'].map(text),
-    [text('sunrise'), text('Sunrise School'), { value: 9000000001, type: Number }],
+    ['Sub Domain', 'Client Name', 'WhatsApp Number', 'Vertical Name', 'ISE Name', 'Received Date'].map(text),
+    [text('sunrise'), text('Sunrise School'), { value: 9000000001, type: Number }, text('Ravi'), text('Meena'), { value: new Date('2027-01-05'), type: Date, format: 'dd-mm-yyyy' }],
+    [text('moon'), text('Moon'), text('9000000002'), null, null, text('06-01-2027')],
   ];
   const buffer = await writeExcelFile(cells).toArrayBuffer();
   assert.deepEqual(rowsFromSheet(await readSheet(buffer)), [
-    { clientName: 'Sunrise School', mobile: '9000000001', subdomain: 'sunrise', mainDomain: '', server: '' },
+    { clientName: 'Sunrise School', mobile: '9000000001', subdomain: 'sunrise', verticalName: 'Ravi', iseName: 'Meena', receivedDate: '05-01-2027', mainDomain: '', server: '' },
+    { clientName: 'Moon', mobile: '9000000002', subdomain: 'moon', verticalName: '', iseName: '', receivedDate: '06-01-2027', mainDomain: '', server: '' },
   ]);
+  // Files made with the earlier template have no vertical name.
+  assert.equal(rowsFromSheet([['Client name', 'WhatsApp number', 'Subdomain name'], ['A', '9000000001', 'a']])[0].verticalName, '');
 
   const template = await readSheet(await writeExcelFile(templateCells(), { columns: templateColumns() }).toArrayBuffer());
-  assert.deepEqual(template, [['Client name', 'WhatsApp number', 'Subdomain name']]);
+  assert.deepEqual(template[0], ['Client name', 'WhatsApp number', 'Subdomain name', 'Vertical name', 'ISE name', 'Received date (dd-mm-yyyy)']);
+  assert.equal(rowsFromSheet([template[0], ['A', '9000000001', 'a', '', 'Meena', '05-01-2027']])[0].receivedDate, '05-01-2027');
   assert.throws(() => rowsFromSheet(template), /no clients/);
   assert.throws(() => rowsFromSheet([['Client name'], ['x']]), /WhatsApp number, Subdomain name/);
 });

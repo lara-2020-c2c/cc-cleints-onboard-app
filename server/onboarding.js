@@ -4,6 +4,9 @@ import tls from 'node:tls';
 import { targets } from './targets.js';
 
 const MAX_ROWS = 2000;
+const MAX_NAME = 100;
+const NAME_TOO_LONG = `Use ${MAX_NAME} characters or fewer`;
+const BAD_DAY = 'Enter a real date as dd-mm-yyyy, for example 31-01-2027';
 const SUBDOMAIN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const RESERVED = new Set([
   'www', 'mail', 'webmail', 'smtp', 'imap', 'pop', 'pop3', 'ftp', 'ns1', 'ns2', 'api', 'admin',
@@ -41,6 +44,35 @@ export function normalizeMobile(value) {
   if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
   return digits;
 }
+
+/** Also accepts 5/1/2027 and 5.1.2027. The day always comes first. */
+const normalizeDay = (value) => clean(value).replace(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/, (all, day, month, year) => (
+  `${day.padStart(2, '0')}-${month.padStart(2, '0')}-${year}`));
+
+/** 31-01-2027 becomes 2027-01-31, as it is stored. Gives null for a day that does not exist. */
+function storedDay(text) {
+  const [, day, month, year] = /^(\d\d)-(\d\d)-(20\d\d)$/.exec(text) ?? [];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCDate() === Number(day) && date.getUTCMonth() === month - 1 ? `${year}-${month}-${day}` : null;
+}
+
+const readName = (value) => {
+  const name = clean(value);
+  return name.length > MAX_NAME ? { error: NAME_TOO_LONG } : { value: name || null };
+};
+function readDay(value) {
+  const text = normalizeDay(value);
+  const day = text ? storedDay(text) : null;
+  return text && !day ? { error: BAD_DAY } : { value: day };
+}
+const asIs = (value) => value;
+
+/** What can be changed after saving. These are only for our own overview: the client app does not get them. */
+export const DETAILS = {
+  verticalName: { label: 'Vertical name', action: 'clients.vertical_changed', read: readName, show: asIs },
+  iseName: { label: 'ISE name', action: 'clients.ise_changed', read: readName, show: asIs },
+  receivedDate: { label: 'Received date', action: 'clients.received_date_changed', read: readDay, show: (day) => day.split('-').reverse().join('-') },
+};
 
 /** People may type the full address; keep only the part in front of the main domain. */
 function normalizeSubdomain(value, mainDomain) {
@@ -85,6 +117,9 @@ function normalizeRow(row, defaults) {
   const mainDomain = clean(row?.mainDomain || defaults.mainDomain).toLowerCase();
   return {
     clientName: clean(row?.clientName),
+    verticalName: clean(row?.verticalName),
+    iseName: clean(row?.iseName),
+    receivedDate: normalizeDay(row?.receivedDate),
     mobile: normalizeMobile(row?.mobile),
     subdomain: normalizeSubdomain(row?.subdomain, mainDomain),
     mainDomain,
@@ -176,6 +211,10 @@ export async function checkRows(input, { inventory, billingRows, saved, probe, c
     if (!row.clientName) errors.clientName = 'Enter the client name';
     else if (row.clientName.length > 100) errors.clientName = 'Use 100 characters or fewer';
     else if (BAD_NAME.test(row.clientName)) errors.clientName = 'Remove special characters such as , ; = or quotes';
+
+    if (row.verticalName.length > MAX_NAME) errors.verticalName = NAME_TOO_LONG;
+    if (row.iseName.length > MAX_NAME) errors.iseName = NAME_TOO_LONG;
+    if (row.receivedDate && !storedDay(row.receivedDate)) errors.receivedDate = BAD_DAY;
 
     if (!MOBILE.test(row.mobile)) errors.mobile = 'Enter a 10-digit Indian mobile number';
 
@@ -281,13 +320,7 @@ export function createOnboarding({ overview, store, certificates, probe = canCon
   }
 
   const conflict = (message) => Object.assign(new Error(message), { status: 409, expose: true });
-  /** fieldsOf gives the new fields of an item, or null to take it off the list. */
-  const change = (ids, fieldsOf, added = []) => store.save([...store.list(), ...added].flatMap((item) => {
-    if (!ids.has(item.id)) return [item];
-    const fields = fieldsOf(item);
-    return fields ? [{ ...item, ...fields }] : [];
-  }));
-  const isBusy = () => store.list().some((item) => BUSY.includes(item.status));
+  const isBusy = () => store.hasStatus(BUSY);
 
   /** Marks the clients that have no reason against it and returns them as they were, with the reasons of the others. */
   async function start(ids, whyNot, fieldsOf, added = []) {
@@ -301,7 +334,7 @@ export function createOnboarding({ overview, store, certificates, probe = canCon
       else items.push(item);
     }
     if (!items.length) throw conflict(`${[...new Set(skipped.map((item) => item.reason))].join(' ')} Nothing was changed.`);
-    await change(new Set(items.map((item) => item.id)), fieldsOf, added.filter((item) => items.includes(item)));
+    store.change(items.map((item) => item.id), fieldsOf, added.filter((item) => items.includes(item)));
     return { items: items.map((item) => ({ ...item, ...fieldsOf(item) })), skipped };
   }
   // How a client was before it got into a queue.
@@ -335,8 +368,8 @@ export function createOnboarding({ overview, store, certificates, probe = canCon
           .map(({ domain, subdomains }) => ({ domain, subdomains, waiting: waiting.get(domain)?.length ?? 0 })),
       };
     },
-    find: (id) => store.list().find((item) => item.id === id),
-    isCreating: () => store.list().some((item) => CREATING.includes(item.status)),
+    find: (id) => store.find(id),
+    isCreating: () => store.hasStatus(CREATING),
     check: (body) => run(body),
     split,
     /** batch joins clients that were saved from the same upload. */
@@ -345,13 +378,26 @@ export function createOnboarding({ overview, store, certificates, probe = canCon
       const result = await run(body, { reread: true });
       if (!result.ready) return { ...result, saved: false };
       const savedAt = new Date().toISOString();
-      const batch = store.list().some((item) => item.batch && item.batch === body.batch) ? body.batch : randomUUID();
-      const items = result.rows.map(({ errors, suggestions, ...row }) => ({ id: randomUUID(), batch, ...row, status: 'waiting', savedAt, savedBy: user?.username }));
-      await store.save([...store.list(), ...items]);
+      const batch = typeof body.batch === 'string' && store.hasBatch(body.batch) ? body.batch : randomUUID();
+      const items = result.rows.map(({ errors, suggestions, ...row }) => ({ id: randomUUID(), batch, ...row, verticalName: row.verticalName || null, iseName: row.iseName || null, receivedDate: storedDay(row.receivedDate), status: 'waiting', savedAt, savedBy: user?.username }));
+      store.add(items);
       return { saved: true, batch, count: items.length, hosts: items.map((item) => item.host) };
     }),
     /** ids can be one id or a list of them. */
-    update: (ids, fields) => exclusive(() => change(new Set([ids].flat()), () => fields)),
+    update: (ids, fields) => exclusive(() => store.change([ids].flat(), () => fields)),
+    /** Gives one of the DETAILS the same value for these clients; an empty value removes it. Returns the clients that changed, as they were. */
+    setDetail: (body) => exclusive(() => {
+      const field = String(body?.field);
+      if (!Object.hasOwn(DETAILS, field)) reject('This field cannot be changed.');
+      const { value, error } = DETAILS[field].read(body.value);
+      if (error) reject(`${error}.`);
+      const wanted = new Set(Array.isArray(body.ids) ? body.ids.map(String) : []);
+      const items = store.list().filter((item) => wanted.has(item.id));
+      if (!items.length) throw Object.assign(new Error('These clients are not on the saved list'), { status: 404, expose: true });
+      const changed = items.filter((item) => item[field] !== value);
+      store.change(changed.map((item) => item.id), () => ({ [field]: value }));
+      return { field, value, changed };
+    }),
     /**
      * Puts the clients in the queue, except those with a reason not to. One run at a time,
      * because each run restarts the client app of its servers once.
@@ -369,10 +415,10 @@ export function createOnboarding({ overview, store, certificates, probe = canCon
       const possible = ['imported', 'created', 'remove_failed'].includes(item.status) || (item.status === 'failed' && item.dnsStarted);
       return possible ? whyNot(item) : 'This client has no website to take offline.';
     }, (item) => ({ status: 'removing', step: null, error: null, before: item.before ?? item.status }), sites
-      .filter((site) => !store.list().some((item) => item.host === site.host))
+      .filter((site) => !store.hasHost(site.host))
       .map((site) => ({ id: randomUUID(), clientName: '', mobile: '', ...site, imported: true, status: 'imported', savedAt: new Date().toISOString(), savedBy: user?.username })))),
     /** Puts clients that were not begun yet back to how they were before the queue. */
-    release: (ids) => exclusive(() => change(new Set(ids), (item) => {
+    release: (ids) => exclusive(() => store.change(ids, (item) => {
       if (item.status === 'removing' && untouched(item)) return null;
       if (item.status === 'removing') return item.removalStarted ? { status: 'remove_failed', error: 'Not finished yet. Try again.' } : { status: item.before, before: undefined };
       return item.dnsStarted
@@ -380,16 +426,15 @@ export function createOnboarding({ overview, store, certificates, probe = canCon
         : { status: idle(item) };
     })),
     /** Work that was running when the app stopped is not running any more. */
-    recover: () => exclusive(() => change(new Set(store.list().filter((item) => BUSY.includes(item.status)).map((item) => item.id)), (item) => (
-      recovered(item)))),
-    remove: (id) => exclusive(async () => {
-      const removed = store.list().find((item) => item.id === id);
+    recover: () => exclusive(() => store.change(store.list().filter((item) => BUSY.includes(item.status)).map((item) => item.id), recovered)),
+    remove: (id) => exclusive(() => {
+      const removed = store.find(id);
       const free = removed?.imported && (removed.status === 'offline' ? removed.hasData === false : removed.status === 'remove_failed' && untouched(removed));
       if (removed?.offlineAt && !free) throw conflict('The data of this client still exists, so its name must stay reserved.');
       if (removed && !free && (removed.dnsStarted || HAD_WEBSITE.includes(removed.status) || BUSY.includes(removed.status))) {
         throw conflict('Parts of this client already exist or are being created, so it cannot be removed from the list.');
       }
-      if (removed) await store.save(store.list().filter((item) => item !== removed));
+      if (removed) store.remove(id);
       return removed;
     }),
   };

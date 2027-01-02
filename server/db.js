@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 const PERMISSIONS = {
   view: 'See servers, domains, websites and the audit log',
   'clients.add': 'Upload, check and save new clients',
+  'clients.edit': 'Change the vertical name, ISE name and received date of saved clients',
   'clients.create': 'Create the websites of saved clients on the server',
   'clients.remove': 'Remove clients from the saved list and take websites offline',
   'users.manage': 'Add users, change roles, reset passwords and turn accounts off',
@@ -59,11 +60,56 @@ const SCHEMA = `
     issued_at INTEGER NOT NULL,
     PRIMARY KEY (domain, names)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS saved_clients (
+    position INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    batch TEXT,
+    client_name TEXT NOT NULL DEFAULT '',
+    vertical_name TEXT CHECK (length(vertical_name) <= 100),
+    mobile TEXT NOT NULL DEFAULT '',
+    subdomain TEXT NOT NULL,
+    main_domain TEXT NOT NULL,
+    server TEXT NOT NULL,
+    host TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL,
+    step INTEGER,
+    error TEXT,
+    status_before TEXT,
+    imported INTEGER CHECK (imported IN (0, 1)),
+    has_data INTEGER CHECK (has_data IN (0, 1)),
+    dns_started INTEGER CHECK (dns_started IN (0, 1)),
+    has_certificate INTEGER CHECK (has_certificate IN (0, 1)),
+    removal_started INTEGER CHECK (removal_started IN (0, 1)),
+    saved_at TEXT NOT NULL,
+    saved_by TEXT,
+    created_at TEXT,
+    offline_at TEXT
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS saved_clients_status ON saved_clients (status, server);
+  CREATE INDEX IF NOT EXISTS saved_clients_batch ON saved_clients (batch);
+  CREATE INDEX IF NOT EXISTS saved_clients_vertical ON saved_clients (vertical_name);
+  CREATE INDEX IF NOT EXISTS saved_clients_domain ON saved_clients (main_domain);
+  CREATE INDEX IF NOT EXISTS saved_clients_created ON saved_clients (created_at);
   CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log
     BEGIN SELECT RAISE(ABORT, 'The audit log cannot be changed'); END;
   CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log
     BEGIN SELECT RAISE(ABORT, 'The audit log cannot be changed'); END;
 `;
+
+// Columns that came after the first version of the table. Databases made before get them at the next start.
+const ADDED_COLUMNS = {
+  ise_name: 'TEXT CHECK (length(ise_name) <= 100)',
+  // Like 2027-01-31, so dates sort correctly. date() refuses days that do not exist.
+  received_date: 'TEXT CHECK (received_date IS date(received_date))',
+};
+
+function addColumns(db) {
+  const present = new Set(db.prepare('SELECT name FROM pragma_table_info(?)').all('saved_clients').map((column) => column.name));
+  for (const [name, type] of Object.entries(ADDED_COLUMNS)) {
+    if (!present.has(name)) db.exec(`ALTER TABLE saved_clients ADD COLUMN ${name} ${type}`);
+    db.exec(`CREATE INDEX IF NOT EXISTS saved_clients_${name} ON saved_clients (${name})`);
+  }
+}
 
 export function openDatabase(file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
@@ -85,6 +131,7 @@ export function openDatabase(file) {
 
   transaction(() => {
     db.exec(SCHEMA);
+    addColumns(db);
     const addPermission = db.prepare('INSERT INTO permissions (name, description) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET description = excluded.description');
     for (const [name, description] of Object.entries(PERMISSIONS)) addPermission.run(name, description);
     const addRole = db.prepare('INSERT OR IGNORE INTO roles (name, label) VALUES (?, ?)');

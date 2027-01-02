@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { STEPS } from './create.js';
 import { OFFLINE_STEPS } from './offline.js';
+import { DETAILS } from './onboarding.js';
 import { checkSsl } from './ssl.js';
 
 const WEB_DIR = fileURLToPath(new URL('../web/dist', import.meta.url));
@@ -88,6 +89,16 @@ export function createApp({ auth, users, audit, overview, onboarding, creator, o
       ? ['clients.saved', `${clients(result.count)} saved: ${result.hosts.join(', ')}`]
       : ['clients.not_saved', `${clients(result.rows.length)} not saved, because the list needs changes`]));
     res.status(result.saved ? 201 : 409).json(result);
+  });
+  app.patch('/api/onboarding/details', auth.allow('clients.edit'), rowsBody, async (req, res) => {
+    const { field, value, changed } = await onboarding.setDetail(req.body);
+    if (changed.length) {
+      const { label, action, show } = DETAILS[field];
+      const text = (item) => (item === null || item === undefined ? 'none' : show(item));
+      const before = [...new Set(changed.map((item) => text(item[field])))].join(', ');
+      audit.record(req.user, action, `${label} changed from ${before} to ${text(value)}: ${changed.map((item) => item.host).join(', ')}`);
+    }
+    res.json({ changed: changed.length });
   });
   app.post('/api/onboarding/create', auth.allow('clients.create'), rowsBody, async (req, res) => {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
