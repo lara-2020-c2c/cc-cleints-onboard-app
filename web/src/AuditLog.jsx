@@ -12,6 +12,8 @@ const ACTIONS = {
   'clients.saved': ['Clients saved', 'good'],
   'clients.not_saved': ['Clients not saved', 'warn'],
   'clients.vertical_changed': ['Vertical name changed', 'info'],
+  'clients.ise_changed': ['ISE name changed', 'info'],
+  'clients.received_date_changed': ['Received date changed', 'info'],
   'clients.split': ['Clients split', ''],
   'clients.create_stopped': ['Creating stopped', 'warn'],
   'clients.create_started': ['Creating started', 'info'],

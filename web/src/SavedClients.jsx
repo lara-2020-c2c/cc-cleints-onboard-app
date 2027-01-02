@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { csvText, dayOf, excelCells, excelColumns, isBetween, reportName, saveFile } from './report.js';
+import { csvText, dayOf, excelCells, excelColumns, isBetween, reportName, saveFile, showDay } from './report.js';
 import { Field, PanelForm, Pill, SidePanel, jsonOptions } from './ui.jsx';
 
 const PAGE = 100;
@@ -9,6 +9,14 @@ const STATUSES = { waiting: 'Waiting', busy: 'Being created', created: 'Created'
 const GROUPS = { queued: 'busy', creating: 'busy', prepared: 'busy', remove_failed: 'failed' };
 const statusOf = (item) => GROUPS[item.status] ?? item.status;
 export const plural = (count) => `${count} client${count === 1 ? '' : 's'}`;
+
+const asIs = (value) => value;
+/** What an admin can change after saving. inText is the name inside a sentence. */
+const DETAILS = {
+  verticalName: { label: 'Vertical name', inText: 'vertical name', article: 'a', show: asIs, hint: 'The salesperson who brought the client. Leave it empty to remove the name.', input: { maxLength: 100 } },
+  iseName: { label: 'ISE name', inText: 'ISE name', article: 'an', show: asIs, hint: 'Leave it empty to remove the name.', input: { maxLength: 100 } },
+  receivedDate: { label: 'Received date', inText: 'received date', article: 'a', show: showDay, hint: 'Day first, as dd-mm-yyyy, for example 31-01-2027. Leave it empty to remove the date.', input: { placeholder: 'dd-mm-yyyy', maxLength: 10 } },
+};
 
 /** The saved list and everything that can be done with it, shared by both pages. */
 export function useSavedClients(api, onFinished) {
@@ -84,13 +92,13 @@ export function useSavedClients(api, onFinished) {
   }
 
   /** Called by the panel, which shows the error when it fails. */
-  async function setVertical(items, verticalName) {
-    const { changed } = await api('/api/onboarding/vertical', jsonOptions('PATCH', { ids: items.map((item) => item.id), verticalName }));
-    setMessage({ text: changed ? `Vertical name changed for ${plural(changed)}.` : 'Nothing was changed.' });
+  async function setDetail(items, field, value) {
+    const { changed } = await api('/api/onboarding/details', jsonOptions('PATCH', { ids: items.map((item) => item.id), field, value }));
+    setMessage({ text: changed ? `${DETAILS[field].label} changed for ${plural(changed)}.` : 'Nothing was changed.' });
     await reload();
   }
 
-  return { info, busy, message, running, creating, setMessage, work, reload, create, stop, takeOffline, remove, setVertical };
+  return { info, busy, message, running, creating, setMessage, work, reload, create, stop, takeOffline, remove, setDetail };
 }
 
 export function Messages({ busy, message }) {
@@ -117,26 +125,38 @@ function Status({ item, steps, offlineSteps }) {
   return <Pill>Waiting</Pill>;
 }
 
-/** Changes the vertical name of one client or of all clients that the filters show. */
-function VerticalPanel({ items, names, onSave, onClose }) {
-  const replaced = items.filter((item) => item.verticalName).length;
+/** Changes one detail of one client or of all clients that the filters show. */
+function DetailPanel({ field, items, names, onSave, onClose }) {
+  const { label, inText, article, show, hint, input } = DETAILS[field];
+  const replaced = items.filter((item) => item[field]).length;
   return (
-    <SidePanel title="Vertical name" onClose={onClose}>
-      <PanelForm submitLabel="Save" onClose={onClose} onSubmit={async (values) => { await onSave(items, values.verticalName); onClose(); }}>
+    <SidePanel title={label} onClose={onClose}>
+      <PanelForm submitLabel="Save" onClose={onClose} onSubmit={async (values) => { await onSave(items, field, values[field]); onClose(); }}>
         <p>{items.length === 1 ? items[0].host : `For the ${plural(items.length)} shown in the list.`}</p>
-        {items.length > 1 && replaced > 0 && <div className="notice">{plural(replaced)} already {replaced === 1 ? 'has' : 'have'} a vertical name, which is replaced.</div>}
-        <Field label="Vertical name" hint="The salesperson who brought the client. Leave it empty to remove the name.">
-          <input name="verticalName" list="vertical-names" maxLength={100} autoComplete="off" autoFocus defaultValue={items.length === 1 ? items[0].verticalName ?? '' : ''} />
+        {items.length > 1 && replaced > 0 && <div className="notice">{plural(replaced)} already {replaced === 1 ? 'has' : 'have'} {article} {inText}, which is replaced.</div>}
+        <Field label={label} hint={hint}>
+          <input name={field} list={names && 'known-names'} autoComplete="off" autoFocus defaultValue={items.length === 1 ? show(items[0][field] ?? '') : ''} {...input} />
         </Field>
-        <datalist id="vertical-names">{names.map((name) => <option key={name} value={name} />)}</datalist>
+        {names && <datalist id="known-names">{names.map((name) => <option key={name} value={name} />)}</datalist>}
       </PanelForm>
     </SidePanel>
   );
 }
 
+/** A detail in the table, with a button to add or change it. */
+function Detail({ item, field, onEdit }) {
+  const { inText, show } = DETAILS[field];
+  return (
+    <td className={field === 'receivedDate' ? 'nowrap' : undefined}>
+      {item[field] ? show(item[field]) : <span className="muted">—</span>}
+      {onEdit && <div><button type="button" className="link" aria-label={`Change the ${inText} of ${item.host}`} onClick={() => onEdit({ field, items: [item] })}>{item[field] ? 'Change' : 'Add'}</button></div>}
+    </td>
+  );
+}
+
 /** The table with its progress line and the button that creates everything in it. */
 export function ClientTable({ clients, items, can, children }) {
-  const { info, busy, running, creating, create, stop, takeOffline, work, remove, setVertical } = clients;
+  const { info, busy, running, creating, create, stop, takeOffline, work, remove, setDetail } = clients;
   const [limit, setLimit] = useState(PAGE);
   const [editing, setEditing] = useState(null);
   const ready = new Set(info.servers.filter((item) => item.canCreate).map((item) => item.name));
@@ -153,7 +173,7 @@ export function ClientTable({ clients, items, can, children }) {
         {children}
         <span className="muted">{counts.map(([label, count]) => `${label}: ${count}`).join(' · ')}</span>
         <div className="push row-actions">
-          {can('clients.edit') && items.length > 0 && <button type="button" onClick={() => setEditing(items)}>Set vertical name</button>}
+          {can('clients.edit') && items.length > 0 && Object.entries(DETAILS).map(([field, { inText }]) => <button key={field} type="button" onClick={() => setEditing({ field, items })}>Set {inText}</button>)}
           {can('clients.create') && creating && <button type="button" onClick={stop} disabled={Boolean(busy)}>Stop creating</button>}
           {can('clients.create') && creatable.length > 0 && (
             <button type="button" className="primary" disabled={locked} onClick={() => create(creatable)}>Create {plural(creatable.length)}</button>
@@ -162,20 +182,17 @@ export function ClientTable({ clients, items, can, children }) {
       </div>
       <div className="table-wrap">
         <table>
-          <thead><tr><th>Client</th><th>Vertical name</th><th>Website</th><th>Server</th><th>Status</th><th>Saved</th><th>Created</th><th aria-label="Actions" /></tr></thead>
+          <thead><tr><th>Client</th><th>Vertical name</th><th>ISE name</th><th>Received date</th><th>Website</th><th>Server</th><th>Status</th><th>Saved</th><th>Created</th><th aria-label="Actions" /></tr></thead>
           <tbody>
             {items.slice(0, limit).map((item) => (
               <tr key={item.id}>
                 <td>{item.clientName || <span className="muted">Not known</span>}<div className="muted">{item.mobile}</div></td>
-                <td>
-                  {item.verticalName || <span className="muted">—</span>}
-                  {can('clients.edit') && <div><button type="button" className="link" aria-label={`Change the vertical name of ${item.host}`} onClick={() => setEditing([item])}>{item.verticalName ? 'Change' : 'Add'}</button></div>}
-                </td>
+                {Object.keys(DETAILS).map((field) => <Detail key={field} item={item} field={field} onEdit={can('clients.edit') ? setEditing : null} />)}
                 <td>{item.status === 'created' ? <a href={`https://${item.host}`} target="_blank" rel="noreferrer">{item.host}</a> : item.host}</td>
                 <td>{item.server}</td>
                 <td><Status item={item} steps={info.steps} offlineSteps={info.offlineSteps} /></td>
-                <td>{formatTime(item.savedAt)}{item.savedBy && <div className="muted">@{item.savedBy}</div>}</td>
-                <td>{item.createdAt ? formatTime(item.createdAt) : '—'}</td>
+                <td className="when">{formatTime(item.savedAt)}{item.savedBy && <div className="muted">@{item.savedBy}</div>}</td>
+                <td className="when">{item.createdAt ? formatTime(item.createdAt) : '—'}</td>
                 <td>
                   <div className="row-actions">
                     {can('clients.create') && isOpen(item) && (ready.has(item.server)
@@ -199,7 +216,7 @@ export function ClientTable({ clients, items, can, children }) {
         {!items.length && <p className="empty">No clients match.</p>}
       </div>
       {items.length > limit && <div className="card-foot"><button type="button" onClick={() => setLimit(limit + PAGE)}>Show {Math.min(PAGE, items.length - limit)} more of {items.length}</button></div>}
-      {editing && <VerticalPanel items={editing} names={verticalsOf(info.saved)} onSave={setVertical} onClose={() => setEditing(null)} />}
+      {editing && <DetailPanel {...editing} names={editing.field === 'receivedDate' ? null : optionsOf(info.saved, editing.field)} onSave={setDetail} onClose={() => setEditing(null)} />}
     </section>
   );
 }
@@ -235,7 +252,7 @@ export default function SavedClients({ clients, can }) {
   if (!info) return <Messages busy={busy || (message ? '' : 'Loading…')} message={message} />;
 
   const text = search.trim().toLowerCase();
-  const shown = info.saved.filter((item) => (!text || `${item.clientName} ${item.verticalName ?? ''} ${item.mobile} ${item.host}`.toLowerCase().includes(text))
+  const shown = info.saved.filter((item) => (!text || `${item.clientName} ${item.verticalName ?? ''} ${item.iseName ?? ''} ${item.mobile} ${item.host}`.toLowerCase().includes(text))
     && (!status || statusOf(item) === status)
     && (!server || item.server === server)
     && (!mainDomain || item.mainDomain === mainDomain)
@@ -249,7 +266,7 @@ export default function SavedClients({ clients, can }) {
       <Messages busy={busy} message={message} />
       {info.saved.length ? (
         <ClientTable clients={clients} items={shown} can={can}>
-          <input type="search" aria-label="Search saved clients" placeholder="Search name, vertical, number or website" value={search} onChange={(event) => setSearch(event.target.value)} />
+          <input type="search" aria-label="Search saved clients" placeholder="Search name, vertical, ISE, number or website" value={search} onChange={(event) => setSearch(event.target.value)} />
           <select aria-label="Status" value={status} onChange={(event) => setStatus(event.target.value)}>
             <option value="">Any status</option>
             {Object.entries(STATUSES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}

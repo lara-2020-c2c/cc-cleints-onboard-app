@@ -97,6 +97,7 @@ td input, td select { width: 100%; min-width: 130px; }
 fieldset td { vertical-align: top; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .nowrap { white-space: nowrap; }
+.when { min-width: 132px; }
 .details { min-width: 260px; overflow-wrap: anywhere; }
 .mono { font-family: Consolas, ui-monospace, monospace; font-size: 13px; }
 .muted { color: var(--muted); font-size: 13px; }

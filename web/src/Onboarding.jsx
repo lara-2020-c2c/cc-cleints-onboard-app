@@ -180,7 +180,7 @@ export default function Onboarding({ api, can, clients }) {
       {can('clients.add') && (
         <div className="panel">
           <h2>Upload new clients</h2>
-          <p className="muted">Fill in the client name, WhatsApp number and subdomain name. The vertical name (the salesperson who brought the client) is optional. You choose the servers and main domains after the upload.</p>
+          <p className="muted">Fill in the client name, WhatsApp number and subdomain name. The vertical name (the salesperson who brought the client), the ISE name and the received date (dd-mm-yyyy) are optional. You choose the servers and main domains after the upload.</p>
           <div className="actions">
             <button type="button" onClick={() => work('Preparing…', downloadTemplate)} disabled={Boolean(busy)}>Download template</button>
             <label>Excel file

@@ -44,7 +44,7 @@ The app runs at https://onboard.closedcircuit.dev on the closedcircuit.in server
 | See servers, domains, websites and the audit log | Yes | Yes |
 | Upload, check and save new clients | Yes | Yes |
 | Create saved clients on the server | Yes | No |
-| Change the vertical name of saved clients | Yes | No |
+| Change the vertical name, ISE name and received date of saved clients | Yes | No |
 | Remove clients from the saved list, take websites offline | Yes | No |
 | Deploy the client app | Yes | No |
 | Add users, change roles, reset passwords, turn accounts off | Yes | No |
@@ -62,7 +62,7 @@ Everyone who is signed in can read it. It records sign-ins (also failed ones), c
 
 ## Adding clients from Excel
 
-1. Open **Add clients**, download the template and fill in the client name, WhatsApp number and subdomain name (at most 2,000 rows). The vertical name, the salesperson who brought the client, is optional. A file may also have the columns `Main domain` and `Server`; rows that fill them in keep their place.
+1. Open **Add clients**, download the template and fill in the client name, WhatsApp number and subdomain name (at most 2,000 rows). The vertical name (the salesperson who brought the client), the ISE name and the received date (dd-mm-yyyy) are optional. A file may also have the columns `Main domain` and `Server`; rows that fill them in keep their place.
 2. Upload it, choose one or more servers and main domains, and press **Split the clients**. Only servers in `server/targets.js` can be chosen.
 3. Fix any marked rows. If a subdomain name is taken, type a new one or pick a suggested free name.
 4. Press **Save clients**. The DNS of those main domains is read again first, in case a name was taken in the meantime. Rows with problems stay on the page.
@@ -75,9 +75,9 @@ A name counts as taken if it has any DNS record, is on the saved list, appears t
 
 **Saved clients** can be filtered by the day they were saved or created. **Download Excel** and **Download CSV** give exactly the clients that the filters show, also those further down the page. Bringing a client back online does not change its created date. Clients made before this app have no created date.
 
-The vertical name is only for tracking here; the client app does not get it. An admin can change it under **Saved clients**, for one client or with **Set vertical name** for all clients that the filters show.
+The vertical name, ISE name and received date are only for tracking here; the client app does not get them. An admin can change them under **Saved clients**, for one client or with the **Set …** buttons for all clients that the filters show.
 
-The list is the table `saved_clients` in `app.db`. Earlier versions kept it in `onboarding.json`. The first start of this version moves that file into the table and renames it to `onboarding.json.moved-to-database`, which stays as a backup. To go back to an earlier version, that version needs the file under its old name, and it does not see clients saved since.
+The list is the table `saved_clients` in `app.db`. Earlier versions kept it in `onboarding.json`. The first start of this version moves that file into the table and renames it to `onboarding.json.moved-to-database`, which stays as a backup. Columns added later (`ise_name`, `received_date`) are added to an existing table at the next start. To go back to an earlier version, that version needs the file under its old name, and it does not see clients saved since.
 
 Offered are the servers whose Hostinger name ends in `.clients` and those listed in `server/targets.js`. They must be answering on port 443.
 
